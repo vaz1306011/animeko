@@ -64,10 +64,6 @@ final class SourceSettingsModel {
 
     func remove(_ subscription: TvSourceSubscription) { settings?.removeSubscription(subscription: subscription) }
 
-    func isValidSubscription(_ url: String) -> Bool { settings?.isValidSubscriptionUrl(url: url) ?? false }
-
-    func addSubscription(_ url: String) { settings?.addSubscription(url: url) }
-
     func updateSubscriptions() { settings?.updateSubscriptions() }
 }
 
@@ -128,9 +124,6 @@ private struct SubscriptionsView: View {
     let model: SourceSettingsModel
 
     @State private var selected: TvSourceSubscription?
-    @State private var isAdding = false
-    @State private var newURL = ""
-    @State private var isInvalidPresented = false
 
     var body: some View {
         SettingsPage(title: "订阅", systemImage: "link", message: "每个订阅提供一组数据源，并定期更新") {
@@ -146,32 +139,12 @@ private struct SubscriptionsView: View {
                     }
                 }
                 Section {
-                    Button("添加订阅") {
-                        newURL = ""
-                        isAdding = true
-                    }
                     // 更新时不停用按钮, 否则会丢失焦点
                     Button(state.isUpdating ? "正在更新…" : "更新所有订阅") {
                         if !state.isUpdating { model.updateSubscriptions() }
                     }
                 }
             }
-        }
-        .alert("添加订阅", isPresented: $isAdding) {
-            TextField("https://", text: $newURL).keyboardType(.asciiCapable)
-            Button("添加") {
-                if model.isValidSubscription(newURL) {
-                    model.addSubscription(newURL)
-                } else {
-                    isInvalidPresented = true
-                }
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("只添加信任的订阅。可以用 iPhone 的键盘输入或粘贴链接。")
-        }
-        .alert("链接无效", isPresented: $isInvalidPresented) {
-            Button("好") {}
         }
         .confirmationDialog(
             selected?.name ?? "",
@@ -182,7 +155,7 @@ private struct SubscriptionsView: View {
             Button(subscription.enabled ? "停用" : "启用") { model.toggle(subscription) }
             Button("删除订阅和其中的数据源", role: .destructive) { model.remove(subscription) }
         } message: { subscription in
-            Text(subscription.url)
+            Text("\(subscription.url)\n删除后无法在 Apple TV 上重新添加，不需要时可以停用")
         }
     }
 }
@@ -196,7 +169,7 @@ private struct SourcesView: View {
         ) {
             if let sources = model.state?.sources {
                 if sources.isEmpty {
-                    Text("没有数据源，请添加或更新订阅").foregroundStyle(.secondary)
+                    Text("没有数据源，请启用或更新订阅").foregroundStyle(.secondary)
                 }
                 ForEach(sources, id: \.id) { source in
                     Toggle(isOn: Binding(get: { source.enabled }, set: { _ in model.toggle(source) })) {

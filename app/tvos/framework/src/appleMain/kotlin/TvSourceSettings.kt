@@ -24,7 +24,6 @@ import me.him188.ani.app.data.models.preference.MediaSelectorSettings
 import me.him188.ani.app.data.repository.media.MediaSourceSubscriptionRepository
 import me.him188.ani.app.data.repository.user.SettingsRepository
 import me.him188.ani.app.domain.media.fetch.MediaSourceManager
-import me.him188.ani.app.domain.mediasource.subscription.MediaSourceSubscription
 import me.him188.ani.app.domain.mediasource.subscription.MediaSourceSubscriptionUpdater
 import me.him188.ani.app.domain.mediasource.subscription.displayName
 import me.him188.ani.datasources.api.source.MediaSourceKind
@@ -33,7 +32,6 @@ import me.him188.ani.datasources.api.topic.SubtitleLanguage
 import me.him188.ani.utils.coroutines.childScope
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
-import kotlin.uuid.Uuid
 
 /** 一个在线数据源 */
 class TvSource internal constructor(
@@ -196,21 +194,6 @@ class TvSourceSettings(
                 sourceManager.getListBySubscriptionId(subscription.id).map { it.instanceId }, enabled,
             )
             current.copy(enabled = enabled)
-        }
-    }
-
-    fun isValidSubscriptionUrl(url: String): Boolean =
-        Regex("""https?://[^\s/]+\S*""", RegexOption.IGNORE_CASE).matches(url.trim())
-
-    /** 添加订阅并下载其中的数据源. 已经有相同地址的订阅时只更新它. */
-    fun addSubscription(url: String) {
-        if (!isValidSubscriptionUrl(url)) return
-        write {
-            val existing = subscriptions.flow.first().find { it.url == url.trim() }
-            val id = existing?.subscriptionId ?: Uuid.random().toString().also {
-                subscriptions.add(MediaSourceSubscription(subscriptionId = it, url = url.trim()))
-            }
-            launchUpdate { updater.update(id) }
         }
     }
 
