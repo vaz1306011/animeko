@@ -21,6 +21,7 @@ import me.him188.ani.app.domain.media.hls.PlatformHlsPlaybackPreparer
 import me.him188.ani.app.domain.media.resolver.ApiVideoMediaResolver
 import me.him188.ani.app.domain.media.resolver.HttpStreamingMediaResolver
 import me.him188.ani.app.domain.media.resolver.MediaResolver
+import me.him188.ani.app.domain.media.resolver.PageSourceMediaResolver
 import me.him188.ani.app.domain.mediasource.web.captcha.CaptchaBrowserFactory
 import me.him188.ani.app.domain.mediasource.web.captcha.ImageCaptchaRecognizer
 import me.him188.ani.app.domain.mediasource.web.captcha.UnsupportedCaptchaBrowserFactory
@@ -97,6 +98,7 @@ private fun getTvosModules(context: IosContext) = module {
             listOf(
                 HttpStreamingMediaResolver(),
                 ApiVideoMediaResolver(get<MediaSourceManager>().apiVideoResolverLoader),
+                PageSourceMediaResolver(get<MediaSourceManager>().webVideoMatcherLoader, get()),
             ),
         )
     }
