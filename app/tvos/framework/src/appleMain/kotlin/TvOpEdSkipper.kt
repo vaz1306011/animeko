@@ -93,6 +93,12 @@ class TvOpEdSkipper(
     }
 }
 
+/**
+ * 规则由用户跳过时的位置得出. 刚开始播放就跳过时会得到接近 0 的位置, 与片头无关.
+ * 片头确实在开头时, 用户看到后才会跳过, 位置通常超过 1 秒.
+ */
+private const val MIN_START_MILLIS = 1000L
+
 private fun createSkipSegments(
     startTimes: List<Long>,
     videoLength: Duration,
@@ -103,7 +109,7 @@ private fun createSkipSegments(
         videoLength > 10.minutes -> 55.seconds
         else -> return emptyList()
     }
-    return startTimes.map { start ->
+    return startTimes.filter { it >= MIN_START_MILLIS }.map { start ->
         TvSkipSegment(
             startMillis = start,
             endMillis = (start + length.inWholeMilliseconds).coerceAtMost(videoLength.inWholeMilliseconds),
