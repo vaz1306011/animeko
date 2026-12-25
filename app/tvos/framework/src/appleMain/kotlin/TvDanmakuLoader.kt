@@ -57,7 +57,7 @@ class TvDanmaku(
 )
 
 /** 用户的弹幕设置. 长度单位为 dp, 以 960dp 宽的屏幕为基准. */
-class TvDanmakuConfig(
+data class TvDanmakuConfig(
     val fontSize: Float,
     val fontWeight: Int,
     val alpha: Float,
@@ -71,7 +71,10 @@ class TvDanmakuConfig(
     val enableTop: Boolean,
     val enableFloating: Boolean,
     val enableBottom: Boolean,
-)
+) {
+    /** 除不透明度外都相同, 不需要重新绘制弹幕 */
+    fun hasSameLayout(other: TvDanmakuConfig): Boolean = copy(alpha = other.alpha) == other
+}
 
 /**
  * 加载剧集的弹幕, 并随 [player] 的进度发出. 不再使用时必须 [close].
@@ -197,7 +200,7 @@ private fun DanmakuInfo.toTvDanmaku() = TvDanmaku(
     playTimeMillis = playTimeMillis,
 )
 
-private fun DanmakuConfig.toTvConfig() = TvDanmakuConfig(
+internal fun DanmakuConfig.toTvConfig() = TvDanmakuConfig(
     fontSize = style.fontSize.value,
     fontWeight = style.fontWeight.weight,
     alpha = style.alpha,

@@ -16,10 +16,13 @@ import UIKit
 /// 弹幕位置是 `clock` 的纯函数, `clock` 只在播放时前进, 因此暂停时弹幕静止.
 final class DanmakuHostView: UIView {
     private struct Item {
+        let danmaku: TvDanmaku
         let layer: CALayer
         let width: CGFloat
         /// 弹幕出现在屏幕右侧 (滚动弹幕) 或开始显示 (固定弹幕) 的时刻
         let placeTime: TimeInterval
+        /// 随机的速度倍率, 固定弹幕为 0
+        let multiplier: CGFloat
         /// 单位 pt/s, 固定弹幕为 0
         let speed: CGFloat
     }
@@ -84,9 +87,10 @@ final class DanmakuHostView: UIView {
     }
 
     func apply(_ config: TvDanmakuConfig) {
+        let needsLayout = self.config.map { !$0.hasSameLayout(other: config) } ?? true
         self.config = config
         layer.opacity = config.alpha
-        updateTracks()
+        if needsLayout { updateTracks() }
     }
 
     func add(_ danmaku: TvDanmaku) {
@@ -112,9 +116,14 @@ final class DanmakuHostView: UIView {
 
     // MARK: - 轨道
 
+    /// 按当前设置重建轨道. 屏幕上的弹幕保持在原来的位置, 只移除放不下的.
     private func updateTracks() {
         guard let config, bounds.width > 0 else { return }
         let pending = pending
+        let floating = floatingTracks.enumerated().flatMap { index, track in
+            track.map { (index: index, item: $0, left: left($0)) }
+        }
+        let fixed = (topTracks + bottomTracks).compactMap { $0 }
         clear()
         font = .systemFont(ofSize: CGFloat(config.fontSize) * unit, weight: UIFont.Weight(cssWeight: config.fontWeight))
         let baseSize = NSAttributedString(string: "哈哈哈哈", attributes: [.font: font]).size()
@@ -124,7 +133,19 @@ final class DanmakuHostView: UIView {
         floatingTracks = Array(repeating: [], count: config.enableFloating ? count : 0)
         topTracks = Array(repeating: nil, count: config.enableTop ? count : 0)
         bottomTracks = Array(repeating: nil, count: config.enableBottom ? count : 0)
+        for (index, item, left) in floating {
+            let speed = self.speed(config, multiplier: item.multiplier)
+            placeFloating(
+                item.danmaku, config: config, at: clock - TimeInterval((bounds.width - left) / speed),
+                multiplier: item.multiplier, preferredTrack: index
+            )
+        }
+        for item in fixed { place(item.danmaku, at: item.placeTime) }
         for (danmaku, placeTime) in pending { place(danmaku, at: placeTime) }
+    }
+
+    private func speed(_ config: TvDanmakuConfig, multiplier: CGFloat) -> CGFloat {
+        CGFloat(config.speed) * unit * multiplier
     }
 
     private func clear() {
@@ -143,21 +164,30 @@ final class DanmakuHostView: UIView {
         switch danmaku.location {
         case .top: placeFixed(danmaku, config: config, at: placeTime, tracks: &topTracks, fromBottom: false)
         case .bottom: placeFixed(danmaku, config: config, at: placeTime, tracks: &bottomTracks, fromBottom: true)
-        default: placeFloating(danmaku, config: config, at: placeTime)
+        default:
+            let width = textWidth(danmaku)
+            guard width > 0 else { return }
+            let multiplier = max(1, pow(Self.speedMultiplier, log2(width / baseTextWidth)))
+                + .random(in: -Self.speedFluctuation...Self.speedFluctuation)
+            placeFloating(danmaku, config: config, at: placeTime, multiplier: multiplier)
         }
     }
 
-    private func placeFloating(_ danmaku: TvDanmaku, config: TvDanmakuConfig, at placeTime: TimeInterval) {
-        let width = NSAttributedString(string: danmaku.text, attributes: [.font: font]).size().width
-        guard width > 0 else { return }
-        let multiplier = max(1, pow(Self.speedMultiplier, log2(width / baseTextWidth)))
-            + .random(in: -Self.speedFluctuation...Self.speedFluctuation)
+    private func textWidth(_ danmaku: TvDanmaku) -> CGFloat {
+        NSAttributedString(string: danmaku.text, attributes: [.font: font]).size().width
+    }
+
+    private func placeFloating(
+        _ danmaku: TvDanmaku, config: TvDanmakuConfig, at placeTime: TimeInterval,
+        multiplier: CGFloat, preferredTrack: Int? = nil
+    ) {
         let item = Item(
-            layer: CALayer(), width: width, placeTime: placeTime,
-            speed: CGFloat(config.speed) * unit * multiplier
+            danmaku: danmaku, layer: CALayer(), width: textWidth(danmaku), placeTime: placeTime,
+            multiplier: multiplier, speed: speed(config, multiplier: multiplier)
         )
         guard right(item) > 0 else { return }
-        for index in floatingTracks.indices {
+        let preferred = preferredTrack.flatMap { floatingTracks.indices.contains($0) ? $0 : nil }
+        for index in [preferred].compactMap({ $0 }) + floatingTracks.indices {
             guard let position = insertionIndex(of: item, in: floatingTracks[index]) else { continue }
             floatingTracks[index].insert(item, at: position)
             render(danmaku, config: config, into: item.layer, y: CGFloat(index) * trackHeight)
@@ -176,7 +206,9 @@ final class DanmakuHostView: UIView {
         let y = fromBottom ? bounds.height - CGFloat(index + 1) * trackHeight : CGFloat(index) * trackHeight
         render(danmaku, config: config, into: layer, y: y)
         layer.position.x = (bounds.width - layer.bounds.width) / 2
-        tracks[index] = Item(layer: layer, width: layer.bounds.width, placeTime: placeTime, speed: 0)
+        tracks[index] = Item(
+            danmaku: danmaku, layer: layer, width: layer.bounds.width, placeTime: placeTime, multiplier: 0, speed: 0
+        )
     }
 
     private func left(_ item: Item) -> CGFloat {
@@ -212,15 +244,17 @@ final class DanmakuHostView: UIView {
             blue: CGFloat(rgb & 0xFF) / 255,
             alpha: 1
         )
+        // 描边宽度以 1920pt 宽的屏幕为基准
+        let strokeWidth = CGFloat(config.strokeWidth) * unit / 2
         // strokeWidth 属性是字号的百分比, 正数表示只描边
         let border = NSAttributedString(string: danmaku.text, attributes: [
             .font: font,
             .strokeColor: UIColor.black,
-            .strokeWidth: CGFloat(config.strokeWidth) / font.pointSize * 100,
+            .strokeWidth: strokeWidth / font.pointSize * 100,
         ])
         let text = NSAttributedString(string: danmaku.text, attributes: [.font: font, .foregroundColor: color])
 
-        let inset = CGFloat(config.strokeWidth) / 2
+        let inset = strokeWidth / 2
         let textSize = text.size()
         let size = CGSize(width: ceil(textSize.width) + inset * 2, height: ceil(textSize.height) + inset * 2)
         let format = UIGraphicsImageRendererFormat(for: traitCollection)

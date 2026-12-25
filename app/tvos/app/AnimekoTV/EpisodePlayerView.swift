@@ -35,6 +35,8 @@ final class EpisodePlayerModel {
     private var status = TvPlaybackStatus.idle
     @ObservationIgnored
     let danmakuView = DanmakuHostView()
+    @ObservationIgnored
+    let danmakuSettings = DanmakuSettingsModel()
 
     var avPlayer: AVPlayer? { player?.avPlayer }
 
@@ -43,6 +45,7 @@ final class EpisodePlayerModel {
         self.application = application
         self.route = route
         state = nil
+        danmakuSettings.start(application: application)
         let player = TvPlayer(
             onSnapshot: { [weak self] snapshot in
                 MainActor.assumeIsolated { self?.update(snapshot) }
@@ -64,6 +67,7 @@ final class EpisodePlayerModel {
         danmakuLoader?.close()
         danmakuLoader = nil
         danmakuEpisodeID = nil
+        danmakuSettings.close()
         // 播放器由 TvEpisodePlayback 关闭
         playback?.close()
         playback = nil
@@ -184,6 +188,7 @@ struct EpisodePlayerView: View {
                 SystemPlayerView(
                     player: player,
                     danmakuView: model.danmakuView,
+                    danmakuSettings: model.danmakuSettings,
                     selectSource: { picker = .source },
                     selectEpisode: episodes.isEmpty ? nil : { picker = .episode }
                 )
@@ -251,6 +256,7 @@ struct EpisodePlayerView: View {
 private struct SystemPlayerView: UIViewControllerRepresentable {
     let player: AVPlayer
     let danmakuView: DanmakuHostView
+    let danmakuSettings: DanmakuSettingsModel
     let selectSource: () -> Void
     let selectEpisode: (() -> Void)?
 
@@ -266,6 +272,10 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
             items.append(UIAction(title: "选集", image: UIImage(systemName: "list.bullet")) { _ in selectEpisode() })
         }
         controller.transportBarCustomMenuItems = items
+        let settings = UIHostingController(rootView: DanmakuSettingsPanel(model: danmakuSettings))
+        settings.title = "弹幕"
+        settings.preferredContentSize = CGSize(width: 0, height: DanmakuSettingsPanel.height)
+        controller.customInfoViewControllers = [settings]
         if let overlay = controller.contentOverlayView {
             danmakuView.frame = overlay.bounds
             danmakuView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
