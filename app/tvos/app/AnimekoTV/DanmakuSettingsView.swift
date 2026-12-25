@@ -140,20 +140,20 @@ struct DanmakuSettingsView: View {
 
 /// 播放界面的信息面板中的弹幕设置, 调整时可以看到画面上的弹幕.
 struct DanmakuSettingsPanel: View {
-    static let height: CGFloat = 480
-
     let model: DanmakuSettingsModel
 
     var body: some View {
         if let state = model.state {
-            HStack(alignment: .top, spacing: 48) {
-                column(state, properties: [.fontSize, .opacity, .displayArea, .speed], options: [])
-                column(state, properties: [.density, .strokeWidth, .fontWeight], options: [.enabled])
-                column(state, properties: [], options: [.floating, .top, .bottom, .color])
+            ScrollView {
+                HStack(alignment: .top, spacing: 48) {
+                    column(state, properties: [.fontSize, .opacity, .displayArea, .speed], options: [])
+                    column(state, properties: [.density, .strokeWidth, .fontWeight], options: [.enabled])
+                    column(state, properties: [], options: [.floating, .top, .bottom, .color])
+                }
+                .font(.callout)
+                .padding(.horizontal, 40)
+                .padding(.vertical, 24)
             }
-            .font(.callout)
-            .padding(.horizontal, 40)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -166,6 +166,32 @@ struct DanmakuSettingsPanel: View {
         }
         .frame(maxWidth: .infinity)
         .focusSection()
+    }
+}
+
+/// 信息面板的「弹幕」分页.
+final class DanmakuSettingsPanelController: UIViewController {
+    private let content: UIHostingController<DanmakuSettingsPanel>
+
+    init(model: DanmakuSettingsModel) {
+        content = UIHostingController(rootView: DanmakuSettingsPanel(model: model))
+        super.init(nibName: nil, bundle: nil)
+        title = "弹幕"
+        // 系统按最高的分页放置所有分页, 因此与「简介」的高度相同, 使「简介」位于屏幕底部.
+        // UIHostingController 作为分页时, 系统会使用全部内容的高度, 因此放在子控制器中.
+        preferredContentSize = CGSize(width: 0, height: 250)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        addChild(content)
+        content.view.frame = view.bounds
+        content.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(content.view)
+        content.didMove(toParent: self)
     }
 }
 
