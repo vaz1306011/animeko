@@ -84,6 +84,8 @@ xcrun simctl spawn booted log stream --predicate 'subsystem == "org.openani.anim
 
 播放时在控制栏的「倍速」菜单中选择倍速。菜单通过 mediamp 设置倍速，因此暂停、缓冲和切换剧集后仍然有效；系统自带的倍速菜单不经过 mediamp，已隐藏。
 
+控制栏右侧还有「从头播放」和「下一集」按钮。下一集的判断与自动连播相同，没有下一集或下一集还没有播出时不显示按钮。
+
 登录并收藏条目后，可以在选集列表长按一集，手动标记看过或取消看过。
 
 观看进度总是保存在本机。登录后由上游的 `PlaybackHistorySyncer` 与其他设备同步：保存进度时、App 回到前台时和打开条目详情时触发。
