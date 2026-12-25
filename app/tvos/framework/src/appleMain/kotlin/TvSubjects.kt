@@ -74,7 +74,7 @@ class TvSubject(
     val progressText: String? = null,
 )
 
-/** 播放过的剧集, 包含从其他设备同步来的记录. */
+/** 播放过或将要播放的剧集, 包含从其他设备同步来的记录. */
 class TvPlayHistory(
     val subject: TvSubject,
     val episodeId: Int,
@@ -447,6 +447,31 @@ private fun SubjectCollectionInfo.isFinished(history: EpisodeHistory): Boolean {
     val duration = history.durationMillis ?: return false
     val isWatched = episodes.any { it.episodeId == history.episodeId && it.collectionType.isDoneOrDropped() }
     return isWatched && history.positionMillis >= min((duration * 0.9f).toLong(), duration - 100_000)
+}
+
+/** 详情页和 Top Shelf 要播放的剧集. 没有可以播放的剧集时为 `null`. */
+private fun SubjectCollectionInfo.findNextEpisodeId(histories: Map<Int, EpisodeHistory>): Int? =
+    findResumeEpisodeId(histories) ?: findNextEpisodeIdByCollection()
+
+/**
+ * 条目要播放的剧集, 与详情页的播放按钮相同.
+ *
+ * @param latest 条目最近播放的一集. 没有更新的剧集可以播放时返回它
+ */
+internal fun SubjectCollectionInfo.findNextPlayHistory(
+    latest: TvPlayHistory,
+    histories: Map<Int, EpisodeHistory>,
+): TvPlayHistory {
+    val nextEpisodeId = findNextEpisodeId(histories)
+    val next = episodes.find { it.episodeId == nextEpisodeId }
+    if (next == null || next.episodeId == latest.episodeId) return latest
+    return TvPlayHistory(
+        subject = latest.subject,
+        episodeId = next.episodeId,
+        episodeSort = next.episodeInfo.sort.toString(),
+        episodeName = next.episodeInfo.displayName,
+        progress = histories[next.episodeId]?.takeIf { !isFinished(it) }?.playProgress ?: 0f,
+    )
 }
 
 /**

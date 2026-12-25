@@ -19,10 +19,11 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import me.him188.ani.app.data.models.player.EpisodeHistory
 import me.him188.ani.app.data.models.preference.NsfwMode
+import me.him188.ani.app.data.models.subject.SubjectCollectionInfo
 import me.him188.ani.app.data.repository.player.EpisodePlayHistoryRepository
 import me.him188.ani.app.data.repository.subject.SubjectCollectionRepository
 import me.him188.ani.app.data.repository.user.SettingsRepository
@@ -32,6 +33,7 @@ import me.him188.ani.utils.logging.warn
 import kotlin.time.Duration.Companion.seconds
 
 class TvTopShelfItem(
+    /** 要播放的剧集, 与详情页的播放按钮相同 */
     val history: TvPlayHistory,
     /** 横幅图片. 条目没有时为 `null` */
     val backdropUrl: String?,
@@ -49,25 +51,24 @@ class TvTopShelfObserver(
     private val koin = application.koin
     private val scope: CoroutineScope = application.scope.childScope()
 
-    // 只包含成功取得的, 失败的在下次更新时重试
-    private val subjects = mutableMapOf<Int, Subject>()
-
-    private class Subject(val backdropUrl: String?, val isNsfw: Boolean)
-
     init {
         scope.launch(Dispatchers.Main) {
             combine(
-                koin.get<EpisodePlayHistoryRepository>().flow.map { it.toRecentHistories(MAX_COUNT) },
+                koin.get<EpisodePlayHistoryRepository>().flow,
                 koin.get<SettingsRepository>().nsfwModeFlow,
                 ::Pair,
             ).collectLatest { (histories, nsfwMode) ->
                 val items = coroutineScope {
-                    histories.map { history ->
+                    histories.toRecentHistories(MAX_COUNT).map { latest ->
                         async {
-                            val subject = getSubject(history.subject.id)
+                            val subject = getSubject(latest.subject.id)
                             // 无法确认是否为 NSFW 时也不显示
-                            val isVisible = nsfwMode == NsfwMode.DISPLAY || subject?.isNsfw == false
-                            if (isVisible) TvTopShelfItem(history, subject?.backdropUrl) else null
+                            val isVisible = nsfwMode == NsfwMode.DISPLAY || subject?.subjectInfo?.nsfw == false
+                            if (!isVisible) return@async null
+                            TvTopShelfItem(
+                                history = subject?.findNextPlayHistory(latest, histories.ofSubject(subject)) ?: latest,
+                                backdropUrl = subject?.subjectInfo?.tmdbArt?.primaryBackdrop?.large,
+                            )
                         }
                     }.awaitAll().filterNotNull()
                 }
@@ -79,13 +80,12 @@ class TvTopShelfObserver(
     fun close() = scope.cancel()
 
     /** @return 加载失败时为 `null` */
-    private suspend fun getSubject(subjectId: Int): Subject? {
-        subjects[subjectId]?.let { return it }
+    private suspend fun getSubject(subjectId: Int): SubjectCollectionInfo? {
         return try {
             withTimeoutOrNull(10.seconds) {
-                koin.get<SubjectCollectionRepository>().subjectCollectionFlow(subjectId).first().subjectInfo
-                    .let { Subject(it.tmdbArt?.primaryBackdrop?.large, it.nsfw) }
-                    .also { subjects[subjectId] = it }
+                // 首次加载时先得到条目, 然后才有剧集
+                koin.get<SubjectCollectionRepository>().subjectCollectionFlow(subjectId)
+                    .first { it.episodes.isNotEmpty() }
             }
         } catch (e: CancellationException) {
             throw e
@@ -93,6 +93,11 @@ class TvTopShelfObserver(
             logger.warn(e) { "Failed to load subject $subjectId" }
             null
         }
+    }
+
+    private fun List<EpisodeHistory>.ofSubject(subject: SubjectCollectionInfo): Map<Int, EpisodeHistory> {
+        val episodeIds = subject.episodes.mapTo(mutableSetOf()) { it.episodeId }
+        return filter { it.episodeId in episodeIds }.associateBy { it.episodeId }
     }
 
     private companion object {
