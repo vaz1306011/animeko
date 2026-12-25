@@ -112,7 +112,7 @@ private enum AppTab {
     case search, exploration, schedule, collection, account
 }
 
-struct SubjectRoute: Hashable {
+struct SubjectRoute: Hashable, Identifiable {
     let id: Int32
     /// 详情加载完成前显示
     let name: String
