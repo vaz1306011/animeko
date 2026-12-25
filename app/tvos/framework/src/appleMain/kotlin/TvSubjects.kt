@@ -19,7 +19,9 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -28,12 +30,14 @@ import me.him188.ani.app.data.models.episode.displayName
 import me.him188.ani.app.data.models.player.EpisodeHistory
 import me.him188.ani.app.data.models.player.playProgress
 import me.him188.ani.app.data.models.preference.NsfwMode
+import me.him188.ani.app.data.models.subject.SubjectCollectionCounts
 import me.him188.ani.app.data.models.subject.SubjectCollectionInfo
 import me.him188.ani.app.data.models.subject.SubjectInfo
 import me.him188.ani.app.data.models.subject.subjectInfo
 import me.him188.ani.app.data.network.TrendsRepository
 import me.him188.ani.app.data.repository.player.EpisodePlayHistoryRepository
 import me.him188.ani.app.data.repository.player.PlaybackHistorySyncer
+import me.him188.ani.app.data.repository.subject.CollectionsFilterQuery
 import me.him188.ani.app.data.repository.subject.FollowedSubjectsRepository
 import me.him188.ani.app.data.repository.subject.SubjectCollectionRepository
 import me.him188.ani.app.data.repository.subject.SubjectSearchRepository
@@ -65,7 +69,7 @@ class TvPlayHistory(
     val progress: Float,
 )
 
-/** 首页和搜索的条目列表. 各方法返回的 [TvSubjectPager] 由调用方关闭. */
+/** 探索, 追番和搜索的条目列表. 各方法返回的 [TvSubjectPager] 由调用方关闭. */
 class TvSubjectCatalog(private val application: TvApplication) {
     private val koin = application.koin
     private val nsfwMode: Flow<NsfwMode> =
@@ -87,6 +91,15 @@ class TvSubjectCatalog(private val application: TvApplication) {
             }
         }
 
+    /** 用户收藏的条目, 最近更新的在前. 需要登录. */
+    fun collection(type: TvCollectionType, onUpdate: (TvSubjectPage) -> Unit): TvSubjectPager =
+        pager(onUpdate) { mode ->
+            val query = CollectionsFilterQuery(type.toUnified())
+            koin.get<SubjectCollectionRepository>().subjectCollectionsPager(query).map { page ->
+                page.map { it.subjectInfo }.filter { it.isVisible(mode) }.map { it.toTvSubject() }
+            }
+        }
+
     fun search(keywords: String, onUpdate: (TvSubjectPage) -> Unit): TvSubjectPager =
         pager(onUpdate) { mode ->
             val query = SubjectSearchQuery(keywords).normalized().withNsfwFilter(mode)
@@ -103,6 +116,33 @@ class TvSubjectCatalog(private val application: TvApplication) {
 
     /** 界面没有模糊封面的功能, 因此只在用户选择直接显示时才列出 NSFW 条目. */
     private fun SubjectInfo.isVisible(mode: NsfwMode) = !nsfw || mode == NsfwMode.DISPLAY
+}
+
+/** 观察各收藏状态的条目数量. 需要登录. 不再使用时必须 [close]. 回调在主线程执行. */
+class TvCollectionCountsObserver(
+    application: TvApplication,
+    onUpdate: (TvCollectionCounts) -> Unit,
+) {
+    private val scope: CoroutineScope = application.scope.childScope()
+
+    init {
+        scope.launch(Dispatchers.Main) {
+            application.koin.get<SubjectCollectionRepository>().subjectCollectionCountsFlow()
+                .catch { logger.warn(it) { "Failed to load collection counts" } }
+                .filterNotNull()
+                .collect { onUpdate(TvCollectionCounts(it)) }
+        }
+    }
+
+    fun close() = scope.cancel()
+
+    private companion object {
+        val logger = logger<TvCollectionCountsObserver>()
+    }
+}
+
+class TvCollectionCounts internal constructor(private val counts: SubjectCollectionCounts) {
+    fun get(type: TvCollectionType): Int = counts.getCount(type.toUnified())
 }
 
 /**

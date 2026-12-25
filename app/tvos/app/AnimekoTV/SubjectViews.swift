@@ -22,6 +22,21 @@ extension TvLoadError {
     }
 }
 
+extension TvCollectionType {
+    static let selectable: [TvCollectionType] = [.wish, .doing, .done, .onHold, .dropped, .notCollected]
+
+    var label: String {
+        switch self {
+        case .wish: "想看"
+        case .doing: "在看"
+        case .done: "看过"
+        case .onHold: "搁置"
+        case .dropped: "抛弃"
+        default: "未收藏"
+        }
+    }
+}
+
 /// 加载网络图片, 加载前和失败时显示占位背景.
 struct RemoteImage: View {
     let url: String

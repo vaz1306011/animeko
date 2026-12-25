@@ -10,13 +10,16 @@
 import AnimekoKit
 import SwiftUI
 
-/// 首页, 搜索和账号.
+/// 分页的名称和顺序与 Android TV 版相同.
 ///
 /// 启动参数 `-subjectID <id>` 会直接打开条目详情, 同时有 `-episodeID <id>` 时直接播放.
 struct RootView: View {
     let application: TvApplication
 
-    @State private var home: HomeModel
+    @State private var tab = AppTab.exploration
+    @State private var schedule: ScheduleModel
+    @State private var collection: CollectionModel
+    @State private var exploration: ExplorationModel
     @State private var account: AccountModel
     @State private var path: [SubjectRoute] = []
     @State private var launchEpisode: EpisodeRoute?
@@ -24,19 +27,30 @@ struct RootView: View {
 
     init(application: TvApplication) {
         self.application = application
-        _home = State(initialValue: HomeModel(application: application))
+        _schedule = State(initialValue: ScheduleModel(application: application))
+        _collection = State(initialValue: CollectionModel(application: application))
+        _exploration = State(initialValue: ExplorationModel(application: application))
         _account = State(initialValue: AccountModel(application: application))
     }
 
     var body: some View {
         NavigationStack(path: $path) {
-            TabView {
-                HomeView(model: home, isLoggedIn: account.user != nil)
-                    .tabItem { Label("首页", systemImage: "house") }
+            TabView(selection: $tab) {
                 SearchView(application: application)
                     .tabItem { Label("搜索", systemImage: "magnifyingglass") }
+                    .tag(AppTab.search)
+                ExplorationView(model: exploration, isLoggedIn: account.user != nil)
+                    .tabItem { Label("探索", systemImage: "safari") }
+                    .tag(AppTab.exploration)
+                ScheduleView(model: schedule)
+                    .tabItem { Label("时间表", systemImage: "calendar") }
+                    .tag(AppTab.schedule)
+                CollectionView(model: collection, isLoggedIn: account.user != nil)
+                    .tabItem { Label("追番", systemImage: "star") }
+                    .tag(AppTab.collection)
                 AccountView(application: application, model: account)
                     .tabItem { Label("我的", systemImage: "person.crop.circle") }
+                    .tag(AppTab.account)
             }
             .navigationDestination(for: SubjectRoute.self) { route in
                 SubjectDetailsView(application: application, route: route, isLoggedIn: account.user != nil)
@@ -46,7 +60,7 @@ struct RootView: View {
             EpisodePlayerView(application: application, route: route, episodes: [])
         }
         .task {
-            home.start()
+            exploration.start()
             account.start()
             openLaunchArguments()
         }
@@ -65,6 +79,10 @@ struct RootView: View {
             path = [SubjectRoute(id: subjectID, name: "", imageURL: "")]
         }
     }
+}
+
+private enum AppTab {
+    case search, exploration, schedule, collection, account
 }
 
 struct SubjectRoute: Hashable {

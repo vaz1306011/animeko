@@ -162,21 +162,6 @@ struct SubjectDetailsView: View {
     }
 }
 
-private extension TvCollectionType {
-    static let selectable: [TvCollectionType] = [.wish, .doing, .done, .onHold, .dropped, .notCollected]
-
-    var label: String {
-        switch self {
-        case .wish: "想看"
-        case .doing: "在看"
-        case .done: "看过"
-        case .onHold: "搁置"
-        case .dropped: "抛弃"
-        default: "未收藏"
-        }
-    }
-}
-
 /// 横向的剧集列表, 首次显示时滚动到继续观看的一集.
 private struct EpisodeRow: View {
     let details: TvSubjectDetails

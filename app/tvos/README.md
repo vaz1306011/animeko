@@ -18,7 +18,7 @@
 | `:framework` | 供 Xcode 使用的 `AnimekoKit.framework`：App 启动入口，以及供 SwiftUI 使用的条目、剧集播放、登录和弹幕接口 |
 | `app/` | SwiftUI App 与 Xcode 工程 |
 
-已有首页、搜索、条目详情、播放（换源、选集、弹幕）和扫码登录。尚无设置界面。
+分页的名称和顺序与 Android TV 版相同：搜索、探索、时间表、追番，另有管理账号的「我的」。尚无设置界面。
 
 ## tvOS 的限制
 

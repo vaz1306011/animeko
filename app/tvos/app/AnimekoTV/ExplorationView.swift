@@ -12,7 +12,7 @@ import SwiftUI
 
 @MainActor
 @Observable
-final class HomeModel {
+final class ExplorationModel {
     private(set) var histories: [TvPlayHistory] = []
     private(set) var followed: TvSubjectPage?
     private(set) var trending: TvSubjectPage?
@@ -49,8 +49,8 @@ final class HomeModel {
     func retryTrending() { trendingPager?.retry() }
 }
 
-struct HomeView: View {
-    let model: HomeModel
+struct ExplorationView: View {
+    let model: ExplorationModel
     let isLoggedIn: Bool
 
     var body: some View {
