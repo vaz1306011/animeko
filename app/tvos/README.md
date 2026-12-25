@@ -13,16 +13,16 @@
 | `:core` | 网络客户端、数据源、弹幕、BT 接口 |
 | `:third-party` | 没有发布 tvOS 目标的第三方库，从 iOS 源码包重新编译 |
 | `:compose-stubs` | 业务逻辑引用到的 Compose UI 类型（颜色、尺寸、图标等）的同名替身 |
-| `:app-data` | 数据库、设置、登录、选源、弹幕加载等业务逻辑 |
+| `:app-data` | 数据库、设置、登录、选源、弹幕加载等业务逻辑，以及从网页源码中提取视频的 `PageSourceMediaResolver` |
 | `:application` | Koin 装配、服务器选择和启动任务 |
-| `:framework` | 供 Xcode 使用的 `AnimekoKit.framework`：App 启动入口、播放器和弹幕加载 |
+| `:framework` | 供 Xcode 使用的 `AnimekoKit.framework`：App 启动入口，以及供 SwiftUI 使用的条目、剧集播放、登录和弹幕接口 |
 | `app/` | SwiftUI App 与 Xcode 工程 |
 
-尚未包含播放测试视频以外的界面。
+已有首页、搜索、条目详情、播放（换源、选集、弹幕）和扫码登录。尚无设置界面。
 
 ## tvOS 的限制
 
-- 没有 WebKit：无法从网页中提取视频，也无法处理需要浏览器的验证码，这些数据源不可用。直链和 API 数据源不受影响。
+- 没有 WebKit：无法运行网页脚本，也无法处理需要浏览器的验证码。直链和 API 数据源不受影响；网页数据源由 `PageSourceMediaResolver` 从网页源码中查找视频地址，地址由脚本生成或使用网站自定义加密时无法播放，会自动换到其他数据源。
 - App 只能写入 Caches 目录：数据库、设置和登录状态都保存在其中，系统空间不足时可能会清除。
 - 没有缓存和 BT：与 Android TV 版相同，使用 `enableMediaCache = false` 的装配。
 - 没有 FFmpeg。
@@ -31,7 +31,7 @@
 
 每个账号（包括游客）的登录状态、数据库、观看记录和选源偏好分别保存在 `accounts/<ID>/`，播放器设定、数据源等由整台电视共用。启动时直接使用 `current-account` 中的账号，没有时为游客。目录结构和分类见 `TvAccountStorage`。
 
-目前没有账号界面，也不能在运行中切换：账号只在启动时读取一次。
+「我的」页面的扫码登录和退出登录作用于当前账号的目录。目前不能在运行中切换账号：账号只在启动时读取一次。
 
 上游增加保存用户数据的 DataStore 时，需要在 `accountModule` 中增加绑定，否则它会由所有账号共用。
 
@@ -53,18 +53,24 @@
 
 用 Xcode 打开 `app/AnimekoTV.xcodeproj`，选择 Apple TV 模拟器后运行。构建时会通过 `app/build-framework.sh` 自动编译 Kotlin framework。
 
-App 启动后播放 Apple 的公开 HLS 测试流，并在左上角显示 mediamp 回调的状态、进度和事件。画面上会显示一个演示剧集的弹幕。启动参数：
+调试用的启动参数，ID 与 Bangumi 相同：
 
-- `-videoURL <url>`：播放其他视频，此时默认不加载弹幕。
-- `-subjectID <id> -episodeID <id>`：加载指定剧集的弹幕，ID 与 Bangumi 相同。
+- `-subjectID <id>`：启动后打开条目详情。
+- `-subjectID <id> -episodeID <id>`：启动后直接播放指定剧集。
 
-状态变化也会写入系统日志：
+选源和播放状态的变化会写入系统日志：
 
 ```shell
 xcrun simctl spawn booted log stream --predicate 'subsystem == "org.openani.animeko.tvos"'
 ```
 
 遥控器的播放和暂停由系统播放界面直接作用于 `AVPlayer`，mediamp 通过 KVO 得知变化。升级 mediamp 或 Kotlin 后，用遥控器暂停并确认状态变为 `PAUSED`，即可检查 KVO observer 是否正常。
+
+## 播放与进度同步
+
+选源、自动换源、连播、续播和标记看过使用上游的 `EpisodeFetchSelectPlayState` 及其扩展，由 `TvEpisodePlayback` 装配。
+
+观看进度总是保存在本机。登录后由上游的 `PlaybackHistorySyncer` 与其他设备同步：保存进度时、App 回到前台时和打开条目详情时触发。
 
 ## 弹幕
 
