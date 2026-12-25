@@ -11,17 +11,32 @@
 | `:mediamp` | 播放器内核（AVFoundation） |
 | `:base` | 基础工具：平台、日志、IO、XML |
 | `:core` | 网络客户端、数据源、弹幕、BT 接口 |
-| `:framework` | 供 Xcode 使用的 `AnimekoKit.framework`，目前只包含播放器 |
+| `:third-party` | 没有发布 tvOS 目标的第三方库，从 iOS 源码包重新编译 |
+| `:compose-stubs` | 业务逻辑引用到的 Compose UI 类型（颜色、尺寸、图标等）的同名替身 |
+| `:app-data` | 数据库、设置、登录、选源、弹幕加载等业务逻辑 |
+| `:application` | Koin 装配、服务器选择和启动任务 |
+| `:framework` | 供 Xcode 使用的 `AnimekoKit.framework`：App 启动入口和播放器 |
 | `app/` | SwiftUI App 与 Xcode 工程 |
 
-尚未包含：`app/shared/app-data`（数据库、登录、选源等业务逻辑）、`torrent/pikpak`，以及播放测试视频以外的界面。
+尚未包含播放测试视频以外的界面。
+
+## tvOS 的限制
+
+- 没有 WebKit：无法从网页中提取视频，也无法处理需要浏览器的验证码，这些数据源不可用。直链和 API 数据源不受影响。
+- App 只能写入 Caches 目录：数据库、设置和登录状态都保存在其中，系统空间不足时可能会清除。
+- 没有缓存和 BT：与 Android TV 版相同，使用 `enableMediaCache = false` 的装配。
+- 没有 FFmpeg。
+
+## 弹弹play 配置
+
+`local.properties` 中的 `ani.dandanplay.app.id` 和 `ani.dandanplay.app.secret` 会写入 tvOS 版。未配置时，只能使用 Animeko 服务器提供的弹幕。
 
 ## 编译检查
 
 在仓库根目录运行。Linux、Windows 和 macOS 都可以编译；链接和运行需要 macOS 与 Xcode。
 
 ```shell
-./gradlew -p app/tvos :core:compileKotlinTvosArm64 :core:compileKotlinTvosSimulatorArm64
+./gradlew -p app/tvos :application:compileKotlinTvosArm64 :application:compileKotlinTvosSimulatorArm64
 ```
 
 ## 运行 App
@@ -42,7 +57,8 @@ xcrun simctl spawn booted log stream --predicate 'subsystem == "org.openani.anim
 
 合并后运行上面的编译检查。可能需要处理的情况：
 
-- 上游移动或删除了模块：构建会提示 `上游模块不存在或已移动`，更新 `base` 或 `core` 的模块列表。
+- 上游移动或删除了模块：构建会提示 `上游模块不存在或已移动`，更新对应 `build.gradle.kts` 中的模块列表。
+- 上游使用了新的 Compose UI 类型：在 `:compose-stubs` 中补上，或排除只用于界面的文件。
 - 上游模块增加了依赖：在对应的 `build.gradle.kts` 中补上。
 - 上游升级 mediamp 后提示 KVO observer 结构有变化：检查 `buildSrc` 中的 `ExtractMediampSources`。
 - `build-logic` 修改了编译选项或 opt-in：同步到 `buildSrc` 中的 `ani.tvos-upstream`。

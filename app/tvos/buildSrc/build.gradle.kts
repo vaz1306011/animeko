@@ -17,4 +17,5 @@ dependencies {
     implementation(libs.kotlin.gradle.plugin)
     implementation(libs.kotlin.compose.compiler.gradle.plugin)
     implementation("org.jetbrains.kotlin:kotlin-serialization:$kotlinVersion")
+    implementation("com.google.devtools.ksp:com.google.devtools.ksp.gradle.plugin:${libs.versions.ksp.get()}")
 }

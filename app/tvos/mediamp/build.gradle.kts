@@ -43,8 +43,6 @@ val composeUiFiles = listOf(
 val extractMediampSources = tasks.register<ExtractMediampSources>("extractMediampSources") {
     sourceJars.from(mediampSources)
     exclude(composeUiFiles)
-    exclude("META-INF/**")
-    duplicatesStrategy = DuplicatesStrategy.INCLUDE
     into(layout.buildDirectory.dir("mediamp-sources"))
 }
 

@@ -7,10 +7,13 @@
  * https://github.com/open-ani/ani/blob/main/LICENSE
  */
 
+import AnimekoKit
 import SwiftUI
 
 @main
 struct AnimekoTVApp: App {
+    private let application = TvApplicationKt.startTvApplication()
+
     var body: some Scene {
         WindowGroup {
             PlayerView()

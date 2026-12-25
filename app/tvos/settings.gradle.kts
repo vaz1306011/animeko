@@ -37,4 +37,8 @@ dependencyResolutionManagement {
 include(":mediamp")
 include(":base")
 include(":core")
+include(":third-party")
+include(":compose-stubs")
+include(":app-data")
+include(":application")
 include(":framework")

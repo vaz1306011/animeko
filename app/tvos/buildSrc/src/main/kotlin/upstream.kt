@@ -9,8 +9,10 @@
 
 
 import org.gradle.api.Project
+import org.gradle.api.provider.Provider
 import org.gradle.kotlin.dsl.getByType
 import org.jetbrains.kotlin.gradle.dsl.KotlinMultiplatformExtension
+import java.util.Properties
 
 /** 上游源集 -> 本构建的源集. iOS 源集归入 appleMain, 因为本构建只有 tvOS 目标. */
 private val sourceSetMapping = mapOf(
@@ -42,4 +44,13 @@ fun Project.compileUpstreamModules(vararg modules: String) {
             }
         }
     }
+}
+
+/** 读取仓库根 `local.properties` 或 `gradle.properties` 中的属性, 前者优先. */
+fun Project.upstreamProperty(name: String): Provider<String> {
+    fun read(file: String): Provider<String> =
+        providers.fileContents(rootProject.layout.projectDirectory.file("../../$file")).asText
+            .map { text -> Properties().apply { load(text.reader()) }.getProperty(name).orEmpty() }
+            .filter { it.isNotEmpty() }
+    return read("local.properties").orElse(read("gradle.properties"))
 }

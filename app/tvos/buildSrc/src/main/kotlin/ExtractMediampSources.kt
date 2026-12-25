@@ -7,35 +7,13 @@
  * https://github.com/open-ani/ani/blob/main/LICENSE
  */
 
-
-import org.gradle.api.file.ArchiveOperations
-import org.gradle.api.file.ConfigurableFileCollection
-import org.gradle.api.tasks.InputFiles
-import org.gradle.api.tasks.PathSensitive
-import org.gradle.api.tasks.PathSensitivity
-import org.gradle.api.tasks.Sync
-import javax.inject.Inject
-
 /**
  * 解压 mediamp 源码, 并去掉其中依赖 cinterop 的 KVO observer.
  *
  * mediamp 用 cinterop 声明 NSKeyValueObserving 协议, 而 cinterop 只能在 macOS 上生成.
  * 同名的替代实现在 `src/appleMain/kotlin/MainQueueKvoObserver.kt`.
  */
-abstract class ExtractMediampSources : Sync() {
-    /** 各 mediamp 模块的源码包 */
-    @get:InputFiles
-    @get:PathSensitive(PathSensitivity.NONE)
-    abstract val sourceJars: ConfigurableFileCollection
-
-    @get:Inject
-    protected abstract val archives: ArchiveOperations
-
-    init {
-        val archives = archives
-        from(sourceJars.elements.map { jars -> jars.map { archives.zipTree(it) } })
-    }
-
+abstract class ExtractMediampSources : ExtractSources() {
     override fun copy() {
         super.copy()
         val file = destinationDir.resolve("appleMain/AVKitMediampPlayer.kt")

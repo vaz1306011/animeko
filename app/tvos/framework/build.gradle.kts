@@ -23,6 +23,6 @@ kotlin {
     }
 
     sourceSets.commonMain.dependencies {
-        implementation(project(":mediamp"))
+        implementation(project(":application"))
     }
 }
