@@ -112,6 +112,7 @@ struct SourceSettingsView: View {
         )
         .disabled(!state.isEnabled(option: .fastSelect))
         toggle(state, .allowNoSubtitle, title: "使用没有字幕的资源", message: "包括没有识别到字幕的资源")
+        toggle(state, .enableLastSelected, title: "启用上次选择的数据源", message: "再次播放同一部番剧时使用，即使它已停用")
     }
 
     private func toggle(

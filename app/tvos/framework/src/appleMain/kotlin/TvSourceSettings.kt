@@ -71,6 +71,9 @@ enum class TvSourceOption {
 
     /** 也使用没有识别到字幕的资源 */
     ALLOW_NO_SUBTITLE,
+
+    /** 再次播放同一部番剧时, 使用上次手动选择的数据源, 即使它已停用 */
+    ENABLE_LAST_SELECTED,
 }
 
 class TvSourceSettingsState internal constructor(
@@ -144,6 +147,7 @@ class TvSourceSettings(
                     enabledOptions = buildSet {
                         if (selector.fastSelectWebKind) add(TvSourceOption.FAST_SELECT)
                         if (preference.showWithoutSubtitle) add(TvSourceOption.ALLOW_NO_SUBTITLE)
+                        if (selector.autoEnableLastSelected) add(TvSourceOption.ENABLE_LAST_SELECTED)
                     },
                     preferences = TvSourcePreference.entries.associateWith { type ->
                         val choices = choices(type)
@@ -175,6 +179,7 @@ class TvSourceSettings(
     fun setEnabled(option: TvSourceOption, enabled: Boolean) = when (option) {
         TvSourceOption.FAST_SELECT -> updateSelector { copy(fastSelectWebKind = enabled) }
         TvSourceOption.ALLOW_NO_SUBTITLE -> updatePreference { copy(showWithoutSubtitle = enabled) }
+        TvSourceOption.ENABLE_LAST_SELECTED -> updateSelector { copy(autoEnableLastSelected = enabled) }
     }
 
     /** @param seconds [waitOptions] 之一 */
