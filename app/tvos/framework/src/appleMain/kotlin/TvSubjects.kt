@@ -35,6 +35,8 @@ import me.him188.ani.app.data.models.subject.SubjectCollectionInfo
 import me.him188.ani.app.data.models.subject.SubjectInfo
 import me.him188.ani.app.data.models.subject.subjectInfo
 import me.him188.ani.app.data.network.TrendsRepository
+import me.him188.ani.app.data.repository.episode.EpisodeCollectionRepository
+import me.him188.ani.app.data.repository.episode.setEpisodeWatched
 import me.him188.ani.app.data.repository.player.EpisodePlayHistoryRepository
 import me.him188.ani.app.data.repository.player.PlaybackHistorySyncer
 import me.him188.ani.app.data.repository.subject.CollectionsFilterQuery
@@ -282,6 +284,24 @@ class TvSubjectDetailsLoader(
                 throw e
             } catch (e: Exception) {
                 logger.warn(e) { "Failed to set collection type of subject $subjectId" }
+                onError(TvLoadError.from(e))
+            }
+        }
+    }
+
+    /**
+     * 标记剧集为看过或取消看过. 先保存到本机, 再由上游的 `EpisodeCollectionSyncer` 上传, 因此没有网络时也能使用.
+     * 服务器会拒绝没有收藏的条目, 因此只应在收藏后调用.
+     */
+    fun setEpisodeWatched(episodeId: Int, isWatched: Boolean) {
+        // 即使离开了页面也要完成
+        application.scope.launch(Dispatchers.Main) {
+            try {
+                koin.get<EpisodeCollectionRepository>().setEpisodeWatched(subjectId, episodeId, isWatched)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logger.warn(e) { "Failed to set watched state of episode $episodeId" }
                 onError(TvLoadError.from(e))
             }
         }

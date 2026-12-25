@@ -80,6 +80,8 @@ xcrun simctl spawn booted log stream --predicate 'subsystem == "org.openani.anim
 
 选源、自动换源、连播、续播和标记看过使用上游的 `EpisodeFetchSelectPlayState` 及其扩展，由 `TvEpisodePlayback` 装配。
 
+登录并收藏条目后，可以在选集列表长按一集，手动标记看过或取消看过。
+
 观看进度总是保存在本机。登录后由上游的 `PlaybackHistorySyncer` 与其他设备同步：保存进度时、App 回到前台时和打开条目详情时触发。
 
 ## Top Shelf

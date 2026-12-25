@@ -50,6 +50,10 @@ final class SubjectDetailsModel {
     func setCollectionType(_ type: TvCollectionType) {
         loader?.setCollectionType(type: type)
     }
+
+    func setWatched(_ episode: TvEpisode, _ isWatched: Bool) {
+        loader?.setEpisodeWatched(episodeId: episode.id, isWatched: isWatched)
+    }
 }
 
 struct SubjectDetailsView: View {
@@ -65,7 +69,7 @@ struct SubjectDetailsView: View {
             VStack(alignment: .leading, spacing: 56) {
                 header
                 if let details = model.details {
-                    EpisodeRow(details: details, play: play)
+                    EpisodeRow(details: details, isLoggedIn: isLoggedIn, play: play, setWatched: model.setWatched)
                 }
             }
             .padding(.vertical, 40)
@@ -170,7 +174,9 @@ struct SubjectDetailsView: View {
 /// 横向的剧集列表, 首次显示时滚动到继续观看的一集.
 private struct EpisodeRow: View {
     let details: TvSubjectDetails
+    let isLoggedIn: Bool
     let play: (TvEpisode) -> Void
+    let setWatched: (TvEpisode, Bool) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 32) {
@@ -180,6 +186,7 @@ private struct EpisodeRow: View {
                     LazyHStack(alignment: .top, spacing: 48) {
                         ForEach(details.episodes, id: \.id) { episode in
                             EpisodeCard(episode: episode, fallbackImageURL: details.backdropUrl) { play(episode) }
+                                .contextMenu { menu(episode) }
                         }
                     }
                 }
@@ -188,6 +195,22 @@ private struct EpisodeRow: View {
             }
         }
         .focusSection()
+    }
+
+    @ViewBuilder
+    private func menu(_ episode: TvEpisode) -> some View {
+        if isLoggedIn {
+            if details.collectionType == .notCollected {
+                Button("收藏后才能标记看过") {}.disabled(true)
+            } else {
+                Button(
+                    episode.isWatched ? "取消看过" : "标记为看过",
+                    systemImage: episode.isWatched ? "arrow.uturn.backward" : "checkmark"
+                ) {
+                    setWatched(episode, !episode.isWatched)
+                }
+            }
+        }
     }
 }
 
