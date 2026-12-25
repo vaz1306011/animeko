@@ -134,7 +134,7 @@ xcrun simctl spawn booted log stream --predicate 'subsystem == "org.openani.anim
 
 ## Top Shelf
 
-App 位于主屏幕第一行并被选中时，屏幕上方显示当前账号最近播放的 10 个条目。选择后打开详情，按遥控器的播放键直接播放。
+App 位于主屏幕第一行并被选中时，屏幕上方显示当前账号最近播放的 10 个条目，每个条目显示的剧集与详情页的播放按钮相同。选择后打开详情，按遥控器的播放键直接播放。
 
 内容由独立进程中的扩展 `TopShelf` 提供。它不启动 Kotlin 部分，只读取 App 通过 App Group 写入的列表：`TvTopShelfObserver` 观察播放记录，`TopShelfPublisher` 写入并通知系统刷新。与 App 内的列表相同，只在用户选择直接显示时才包含 NSFW 条目。扩展通过 `animeko-tv://subject/<条目 ID>?episode=<剧集 ID>` 打开 App。
 
