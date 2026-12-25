@@ -142,7 +142,7 @@ App 位于主屏幕第一行并被选中时，屏幕上方显示当前账号最�
 
 加载、匹配、过滤和时间轴使用上游的 `EpisodeDanmakuLoader`。上游的绘制（`danmaku/ui`）依赖 Compose，因此由 `DanmakuHostView` 用 Core Animation 绘制，放置规则与上游相同。弹幕图片在后台线程生成并缓存，避免跳转后重新填充弹幕时卡住界面。弹幕设置以 960dp 宽的屏幕为基准换算。
 
-`TvDanmakuSettings` 读写上游的弹幕设置和屏蔽规则，各项的范围和每级的大小与 Android TV 版相同。「我的」中的设置和播放时向下轻扫出现的「弹幕」面板都可以调整。调整时，`DanmakuHostView` 会把屏幕上的弹幕留在原来的位置，只移除放不下的。
+`TvDanmakuSettings` 读写上游的弹幕设置和屏蔽规则，各项的范围和每级的大小与 Android TV 版相同。「我的」中的设置包含所有项目；播放时向下轻扫出现的「弹幕」面板只有常用的：开关、匹配弹幕、字号、不透明度、显示区域和速度。调整时，`DanmakuHostView` 会把屏幕上的弹幕留在原来的位置，只移除放不下的。
 
 自动匹配的弹幕不对时，可以在播放时的「弹幕」面板中选择「匹配弹幕」，搜索番剧并选择剧集，由 `TvDanmakuLoader.match` 替换弹弹play 弹幕。弹弹play 的搜索接口需要密钥，因此这里搜索的是 Animeko 的条目，弹幕由 Animeko 服务器按 Bangumi 剧集 ID 提供。匹配结果只对本次播放有效。
 
