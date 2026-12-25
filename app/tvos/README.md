@@ -86,6 +86,12 @@ xcrun simctl spawn booted log stream --predicate 'subsystem == "org.openani.anim
 
 观看进度总是保存在本机。登录后由上游的 `PlaybackHistorySyncer` 与其他设备同步：保存进度时、App 回到前台时和打开条目详情时触发。
 
+## 跳过片头和片尾
+
+播放到片头或片尾时，画面上会显示跳过按钮并自动获得焦点，按下后跳到结尾；10 秒内没有按下，或按返回键，则隐藏按钮。可以在设置页关闭，与其他平台的「自动跳过 OP 和 ED」是同一个设置。
+
+位置来自 Animeko 服务器的规则，由 `TvOpEdSkipper` 判断；没有规则的剧集不显示按钮。
+
 ## Top Shelf
 
 App 位于主屏幕第一行并被选中时，屏幕上方显示当前账号最近播放的 10 个条目。选择后打开详情，按遥控器的播放键直接播放。
