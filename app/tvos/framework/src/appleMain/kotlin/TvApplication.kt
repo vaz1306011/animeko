@@ -16,9 +16,14 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.io.files.SystemFileSystem
+import me.him188.ani.app.data.network.AniApiProvider
 import me.him188.ani.app.data.persistent.dataStores
+import me.him188.ani.app.data.persistent.database.AniDatabase
 import me.him188.ani.app.data.repository.player.PlaybackHistorySyncer
 import me.him188.ani.app.data.repository.user.SettingsRepository
+import me.him188.ani.app.domain.danmaku.DanmakuRepository
+import me.him188.ani.app.domain.featureflag.FeatureFlag
+import me.him188.ani.app.domain.featureflag.FeatureFlagManager
 import me.him188.ani.app.domain.media.cache.storage.MediaSaveDirProvider
 import me.him188.ani.app.domain.media.fetch.MediaSourceManager
 import me.him188.ani.app.domain.media.hls.HlsPlaybackPreparer
@@ -100,7 +105,7 @@ internal fun startTvApplication(storage: TvAccountStorage): TvApplication {
 
     val koin = startKoin {
         modules(getCommonKoinModule({ accountContext }, scope, enableMediaCache = false))
-        modules(getTvosModules(deviceContext))
+        modules(getTvosModules(deviceContext, scope))
         modules(accountModule(storage, accountId))
     }.startCommonKoinModule(accountContext, scope).koin
     storage.openedDatabases[accountId] = koin.get()
@@ -114,7 +119,7 @@ internal fun startTvApplication(storage: TvAccountStorage): TvApplication {
     return TvApplication(koin, scope, accountId, storage)
 }
 
-private fun getTvosModules(context: IosContext) = module {
+private fun getTvosModules(context: IosContext, scope: CoroutineScope) = module {
     single<PermissionManager> { GrantedPermissionManager }
     single<CaptchaBrowserFactory> { UnsupportedCaptchaBrowserFactory }
     single<ImageCaptchaRecognizer> { UnsupportedImageCaptchaRecognizer }
@@ -123,6 +128,20 @@ private fun getTvosModules(context: IosContext) = module {
         object : MediaSaveDirProvider {
             override val saveDir: String get() = context.files.defaultMediaCacheBaseDir.absolutePath
         }
+    }
+    single<DanmakuRepository> {
+        val featureFlags = get<FeatureFlagManager>()
+        DanmakuRepository(
+            parentCoroutineContext = scope.coroutineContext,
+            danmakuApi = get<AniApiProvider>().danmakuApi,
+            danmakuDao = get<AniDatabase>().danmakuDao(),
+            httpClientProvider = get(),
+            getMediaCacheUseCase = get(),
+            getSubjectEpisodeInfoBundleFlowUseCase = get(),
+            settingsRepository = get(),
+            // 上游在服务器没有配置此开关时关闭. tvOS 版默认启用, 因此没有弹弹play 密钥也能取得弹弹play 弹幕.
+            serverPoolEnabled = { featureFlags.config(FeatureFlag.DANMAKU_SERVER_POOL).boolean("enabled", true) },
+        )
     }
     factory<MediaResolver> {
         MediaResolver.from(

@@ -39,7 +39,9 @@
 
 ## 弹弹play 配置
 
-`local.properties` 中的 `ani.dandanplay.app.id` 和 `ani.dandanplay.app.secret` 会写入 tvOS 版。未配置时，只能使用 Animeko 服务器提供的弹幕。
+`local.properties` 中的 `ani.dandanplay.app.id` 和 `ani.dandanplay.app.secret` 会写入 tvOS 版。未配置时，弹弹play 弹幕由 Animeko 服务器提供；服务器匹配不到剧集时没有弹弹play 弹幕。
+
+上游用功能开关 `danmaku_server_pool` 控制是否从服务器获取，默认关闭；tvOS 版默认启用，服务器把它的 `enabled` 设为 `false` 时关闭。
 
 ## 编译检查
 
