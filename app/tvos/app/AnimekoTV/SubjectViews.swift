@@ -131,16 +131,12 @@ struct SubjectCard: View {
 
     let subject: TvSubject
     var caption: String?
-    var progress: Float = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             NavigationLink(value: SubjectRoute(subject)) {
                 RemoteImage(url: subject.imageUrl)
                     .frame(width: Self.width, height: Self.width * 1.42)
-                    .overlay(alignment: .bottom) {
-                        if progress > 0 { ProgressBar(progress: progress) }
-                    }
                     .clipped()
                     .accessibilityLabel(subject.name)
             }
