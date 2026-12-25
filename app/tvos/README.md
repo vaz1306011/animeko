@@ -90,6 +90,10 @@ xcrun simctl spawn booted log stream --predicate 'subsystem == "org.openani.anim
 
 观看进度总是保存在本机。登录后由上游的 `PlaybackHistorySyncer` 与其他设备同步：保存进度时、App 回到前台时和打开条目详情时触发。
 
+## 进度条预览
+
+拖动进度条时，由系统播放界面在上方显示目标位置的画面。系统只为 MP4 和带有 I-frame 播放列表的 HLS 显示预览，因此 `IFrameHlsPlaybackPreparer` 会为点播 HLS 生成 I-frame 播放列表，并通过本机服务提供给播放器。它把每个分片的第一个关键帧作为预览，精度为分片的长度，通常是几秒。直播没有预览。
+
 ## 跳过片头和片尾
 
 播放到片头或片尾时，画面上会显示跳过按钮并自动获得焦点，按下后跳到结尾；10 秒内没有按下，或按返回键，则隐藏按钮。可以在设置页关闭，与其他平台的「自动跳过 OP 和 ED」是同一个设置。

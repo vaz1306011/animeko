@@ -1,0 +1,212 @@
+/*
+ * Copyright (C) 2024-2026 OpenAni and contributors.
+ *
+ * 此源代码的使用受 GNU AFFERO GENERAL PUBLIC LICENSE version 3 许可证的约束, 可以在以下链接找到该许可证.
+ * Use of this source code is governed by the GNU AGPLv3 license, which can be found at the following link.
+ *
+ * https://github.com/open-ani/ani/blob/main/LICENSE
+ */
+
+package me.him188.ani.app.domain.media.hls
+
+import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.statement.bodyAsText
+import io.ktor.client.statement.request
+import io.ktor.http.isSuccess
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.withTimeout
+import kotlinx.io.IOException
+import me.him188.ani.app.domain.foundation.HttpClientProvider
+import me.him188.ani.app.domain.foundation.ScopedHttpClientUserAgent
+import me.him188.ani.app.domain.foundation.get
+import me.him188.ani.app.domain.media.player.prefetch.MediaTimeRange
+import me.him188.ani.utils.logging.info
+import me.him188.ani.utils.logging.logger
+import me.him188.ani.utils.logging.warn
+import org.openani.mediamp.source.UriMediaData
+import kotlin.time.Duration.Companion.seconds
+
+/**
+ * 为点播 HLS 补上 I-frame 播放列表, 使系统播放界面在拖动进度条时显示预览画面.
+ *
+ * 系统只为 MP4 和带有 `#EXT-X-I-FRAME-STREAM-INF` 的 HLS 显示预览, 而数据源的 HLS 几乎都没有.
+ * 这里由本机服务提供一个主播放列表, 视频仍使用原来的地址, I-frame 播放列表则由媒体播放列表生成:
+ * 每个分片都从关键帧开始, 因此直接把整个分片当作一个 I-frame, 预览的精度为分片的长度.
+ *
+ * 在 [delegate] 之后处理, 因此预览与去除广告后的时间轴一致. 直播, 已有预览或处理失败时使用 [delegate] 的结果.
+ */
+class IFrameHlsPlaybackPreparer(
+    private val delegate: HlsPlaybackPreparer,
+    private val httpClientProvider: HttpClientProvider,
+) : HlsPlaybackPreparer {
+    override suspend fun prepare(
+        data: UriMediaData,
+        options: HlsPlaybackOptions,
+        startPositionHintMillis: Long?,
+    ): HlsPlaybackPreparerResult {
+        val prepared = delegate.prepare(data, options, startPositionHintMillis)
+        if (!data.uri.contains(".m3u8", ignoreCase = true)) return prepared
+        return try {
+            withTimeout(TIMEOUT) { addIFrames(prepared) }
+        } catch (e: Exception) {
+            // 超时也是 CancellationException, 但此时可以继续播放
+            if (e is CancellationException && e !is TimeoutCancellationException) {
+                prepared.session?.close()
+                throw e
+            }
+            logger.warn(e) { "Failed to add I-frame playlist, seek preview is unavailable" }
+            prepared
+        }
+    }
+
+    private suspend fun addIFrames(prepared: HlsPlaybackPreparerResult): HlsPlaybackPreparerResult {
+        val data = prepared.data
+        val playlist = fetchPlaylist(data.uri, data.headers)
+        val source = createIFrameSource(playlist) ?: return prepared
+        val server = PlatformHlsProxyServerFactory.create()
+        server.start { request, sink ->
+            val content = when (request.path) {
+                MASTER_PATH -> source.masterPlaylist
+                I_FRAMES_PATH -> try {
+                    val media = source.mediaPlaylist ?: fetchPlaylist(source.mediaPlaylistUri, data.headers)
+                    createIFramePlaylist(media)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    logger.warn(e) { "Failed to create I-frame playlist" }
+                    null
+                }
+
+                else -> null
+            }
+            sink.write(createResponse(content))
+        }
+        logger.info { "Added I-frame playlist to ${data.uri}" }
+        return HlsPlaybackPreparerResult(
+            data = UriMediaData(
+                "http://127.0.0.1:${server.port}$MASTER_PATH", data.headers, data.extraFiles, data.options,
+            ),
+            session = Session(prepared.session, server),
+        )
+    }
+
+    private suspend fun fetchPlaylist(uri: String, headers: Map<String, String>): HlsPlaylist =
+        httpClientProvider.get(ScopedHttpClientUserAgent.BROWSER).use {
+            val response = get(uri) { headers.forEach { (name, value) -> header(name, value) } }
+            if (!response.status.isSuccess()) throw IOException("Remote returned ${response.status} for $uri")
+            HlsPlaylist(response.request.url.toString(), response.bodyAsText())
+        }
+
+    private class Session(
+        private val delegate: HlsPlaybackProxySession?,
+        private val server: HlsProxyServer,
+    ) : HlsPlaybackProxySession {
+        override val prefetchProgress get() = delegate?.prefetchProgress ?: super.prefetchProgress
+
+        override fun setPrefetchRange(range: MediaTimeRange?) {
+            delegate?.setPrefetchRange(range)
+        }
+
+        override fun close() {
+            server.close()
+            delegate?.close()
+        }
+    }
+
+    private companion object {
+        private val logger = logger<IFrameHlsPlaybackPreparer>()
+        private val TIMEOUT = 5.seconds
+        private const val MASTER_PATH = "/master.m3u8"
+    }
+}
+
+private const val I_FRAMES_PATH = "/iframes.m3u8"
+
+/** 主播放列表必须提供码率. 只有一个视频流时不影响选择. */
+private const val UNKNOWN_BANDWIDTH = 2_000_000
+
+/** @param uri 重定向后的地址 */
+private class HlsPlaylist(val uri: String, val content: String) {
+    val lines: List<String> get() = content.lines().map { it.trim() }.filter { it.isNotEmpty() }
+
+    /** 把 [line] 中的地址转为绝对地址 */
+    fun resolveUris(line: String): String =
+        if (line.startsWith("#")) {
+            line.replace(uriAttributeRegex) { "URI=\"${resolveHlsUri(uri, it.groupValues[1])}\"" }
+        } else {
+            resolveHlsUri(uri, line)
+        }
+}
+
+/**
+ * @param mediaPlaylistUri 用于生成 I-frame 的媒体播放列表
+ * @param mediaPlaylist 已经取得的 [mediaPlaylistUri]
+ */
+private class IFrameSource(
+    val masterPlaylist: String,
+    val mediaPlaylistUri: String,
+    val mediaPlaylist: HlsPlaylist?,
+)
+
+/** 返回 `null` 表示不需要或不支持添加 I-frame. */
+private fun createIFrameSource(playlist: HlsPlaylist): IFrameSource? {
+    val lines = playlist.lines
+    if (lines.firstOrNull()?.startsWith("#EXTM3U") != true) return null
+    if (lines.any { it.startsWith("#EXT-X-I-FRAME") }) return null
+
+    val variants = lines.mapIndexedNotNull { index, line ->
+        if (!line.startsWith("#EXT-X-STREAM-INF:")) return@mapIndexedNotNull null
+        val uri = lines.drop(index + 1).firstOrNull { !it.startsWith("#") } ?: return@mapIndexedNotNull null
+        val bandwidth = bandwidthRegex.find(line)?.groupValues?.get(1)?.toIntOrNull() ?: UNKNOWN_BANDWIDTH
+        bandwidth to resolveHlsUri(playlist.uri, uri)
+    }
+    if (variants.isEmpty()) {
+        if ("#EXT-X-ENDLIST" !in lines) return null
+        val master = """
+            #EXTM3U
+            #EXT-X-STREAM-INF:BANDWIDTH=$UNKNOWN_BANDWIDTH
+            ${playlist.uri}
+            ${iFrameStreamTag(UNKNOWN_BANDWIDTH)}
+        """.trimIndent()
+        return IFrameSource(master + "\n", playlist.uri, playlist)
+    }
+    // 预览画面很小, 使用码率最低的视频流
+    val (bandwidth, uri) = variants.minBy { it.first }
+    val master = lines.map { playlist.resolveUris(it) } + iFrameStreamTag(bandwidth)
+    return IFrameSource(master.joinToString("\n", postfix = "\n"), uri, mediaPlaylist = null)
+}
+
+private fun iFrameStreamTag(bandwidth: Int) =
+    "#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=$bandwidth,URI=\"$I_FRAMES_PATH\""
+
+/** 直播返回 `null`. */
+private fun createIFramePlaylist(media: HlsPlaylist): String? {
+    val lines = media.lines
+    if ("#EXT-X-ENDLIST" !in lines) return null
+    // I-FRAMES-ONLY 需要 4, 其中的 EXT-X-MAP 需要 5
+    val version = lines.firstNotNullOfOrNull { it.substringAfter("#EXT-X-VERSION:", "").toIntOrNull() } ?: 0
+    return buildString {
+        appendLine("#EXTM3U")
+        appendLine("#EXT-X-VERSION:${maxOf(version, 5)}")
+        appendLine("#EXT-X-I-FRAMES-ONLY")
+        lines.filterNot { it.startsWith("#EXTM3U") || it.startsWith("#EXT-X-VERSION:") }
+            .forEach { appendLine(media.resolveUris(it)) }
+    }
+}
+
+private fun createResponse(content: String?): ByteArray {
+    val body = content.orEmpty().encodeToByteArray()
+    val header = listOf(
+        if (content != null) "HTTP/1.1 200 OK" else "HTTP/1.1 404 Not Found",
+        "Content-Type: application/vnd.apple.mpegurl; charset=utf-8",
+        "Content-Length: ${body.size}",
+        "Cache-Control: no-store",
+        "Connection: close",
+    ).joinToString("\r\n", postfix = "\r\n\r\n")
+    return header.encodeToByteArray() + body
+}
+
+private val uriAttributeRegex = Regex("""URI="([^"]+)"""")
+private val bandwidthRegex = Regex("""[:,]\s*BANDWIDTH=(\d+)""")

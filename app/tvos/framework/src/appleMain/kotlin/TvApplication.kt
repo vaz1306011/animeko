@@ -12,6 +12,7 @@ package me.him188.ani.tvos
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -27,6 +28,7 @@ import me.him188.ani.app.domain.featureflag.FeatureFlagManager
 import me.him188.ani.app.domain.media.cache.storage.MediaSaveDirProvider
 import me.him188.ani.app.domain.media.fetch.MediaSourceManager
 import me.him188.ani.app.domain.media.hls.HlsPlaybackPreparer
+import me.him188.ani.app.domain.media.hls.IFrameHlsPlaybackPreparer
 import me.him188.ani.app.domain.media.hls.PlatformHlsPlaybackPreparer
 import me.him188.ani.app.domain.media.resolver.ApiVideoMediaResolver
 import me.him188.ani.app.domain.media.resolver.HttpStreamingMediaResolver
@@ -36,6 +38,7 @@ import me.him188.ani.app.domain.mediasource.web.captcha.CaptchaBrowserFactory
 import me.him188.ani.app.domain.mediasource.web.captcha.ImageCaptchaRecognizer
 import me.him188.ani.app.domain.mediasource.web.captcha.UnsupportedCaptchaBrowserFactory
 import me.him188.ani.app.domain.mediasource.web.captcha.UnsupportedImageCaptchaRecognizer
+import me.him188.ani.app.domain.settings.GetVideoScaffoldConfigUseCase
 import me.him188.ani.app.platform.GrantedPermissionManager
 import me.him188.ani.app.platform.IosContext
 import me.him188.ani.app.platform.PermissionManager
@@ -123,7 +126,13 @@ private fun getTvosModules(context: IosContext, scope: CoroutineScope) = module 
     single<PermissionManager> { GrantedPermissionManager }
     single<CaptchaBrowserFactory> { UnsupportedCaptchaBrowserFactory }
     single<ImageCaptchaRecognizer> { UnsupportedImageCaptchaRecognizer }
-    single<HlsPlaybackPreparer> { PlatformHlsPlaybackPreparer(get()) }
+    single<HlsPlaybackPreparer> { IFrameHlsPlaybackPreparer(PlatformHlsPlaybackPreparer(get()), get()) }
+    single<GetVideoScaffoldConfigUseCase> {
+        val settings = get<SettingsRepository>()
+        // 上游的 PlayerSession 只在 autoSkipOpEd 或过滤广告时使用 HlsPlaybackPreparer, 而进度条预览总是需要它.
+        // 是否提示跳过由 TvOpEdSkipper 直接读取设置决定, 不受影响.
+        GetVideoScaffoldConfigUseCase { settings.videoScaffoldConfig.flow.map { it.copy(autoSkipOpEd = true) } }
+    }
     single<MediaSaveDirProvider> {
         object : MediaSaveDirProvider {
             override val saveDir: String get() = context.files.defaultMediaCacheBaseDir.absolutePath
