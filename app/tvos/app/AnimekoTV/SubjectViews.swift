@@ -208,6 +208,8 @@ struct LoadStatusView: View {
             }
             .frame(maxWidth: .infinity)
             .padding(40)
+            // 从上方任何一列都能向下移动到按钮
+            .focusSection()
         } else if isLoading {
             ProgressView().frame(maxWidth: .infinity).padding(40)
         }

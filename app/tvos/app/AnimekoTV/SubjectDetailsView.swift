@@ -145,6 +145,8 @@ struct SubjectDetailsView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        // 包含封面和右侧的空白处, 从任何一集都能向上移动到按钮
+        .focusSection()
     }
 
     private func actions(_ details: TvSubjectDetails) -> some View {
@@ -176,7 +178,6 @@ struct SubjectDetailsView: View {
                 }
             }
         }
-        .focusSection()
     }
 
     @ViewBuilder

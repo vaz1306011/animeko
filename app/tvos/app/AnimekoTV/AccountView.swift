@@ -183,6 +183,8 @@ private struct AccountsView: View {
                     Button("移除当前账号", role: .destructive) { isRemovePresented = true }
                 }
             }
+            // 与账号列表同宽, 从任何一个账号都能向下移动到这里
+            .frame(maxWidth: .infinity)
             .focusSection()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
