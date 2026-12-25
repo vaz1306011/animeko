@@ -19,6 +19,8 @@ private let logger = Logger(subsystem: "org.openani.animeko.tvos", category: "pl
 final class EpisodePlayerModel {
     private(set) var state: TvEpisodePlaybackState?
     private(set) var speed: Float = 1
+    /// 加载完成前为 `nil`
+    private(set) var danmakuCount: Int32?
     private(set) var speedOptions: [Float] = []
     /// 没有可以播放的下一集时为 `nil`
     private(set) var nextEpisodeID: Int32?
@@ -151,6 +153,14 @@ final class EpisodePlayerModel {
     }
 
     func selectSpeed(_ speed: Float) { playback?.selectSpeed(speed: speed) }
+
+    func matchDanmaku(subjectID: Int32, episodeID: Int32, onResult: @escaping (TvDanmakuMatchResult) -> Void) {
+        danmakuLoader?.match(matchedSubjectId: subjectID, matchedEpisodeId: episodeID) { result in
+            MainActor.assumeIsolated { onResult(result) }
+        }
+    }
+
+    func cancelDanmakuMatch() { danmakuLoader?.cancelMatch() }
 
     func retry() {
         if state?.videoState == .noMedia, state?.totalSourceCount == 0, let application, let route {
@@ -297,6 +307,7 @@ final class EpisodePlayerModel {
     private func loadDanmaku(episodeID: Int32) {
         guard let application, let route, let player else { return }
         danmakuLoader?.close()
+        danmakuCount = nil
         danmakuView.repopulate([], playTimeMillis: 0)
         danmakuLoader = TvDanmakuLoader(
             application: application,
@@ -306,8 +317,9 @@ final class EpisodePlayerModel {
             onConfig: { [danmakuView] config in
                 MainActor.assumeIsolated { danmakuView.apply(config) }
             },
-            onCount: { count in
+            onCount: { [weak self] count in
                 logger.notice("danmaku count: \(count.intValue)")
+                MainActor.assumeIsolated { self?.danmakuCount = count.int32Value }
             },
             onAdd: { [danmakuView] danmaku in
                 MainActor.assumeIsolated { danmakuView.add(danmaku) }
@@ -345,7 +357,7 @@ struct EpisodePlayerView: View {
     let episodes: [TvEpisode]
 
     private enum Picker: Identifiable {
-        case source, episode
+        case source, episode, danmaku
         var id: Self { self }
     }
 
@@ -361,6 +373,8 @@ struct EpisodePlayerView: View {
                     player: player,
                     danmakuView: model.danmakuView,
                     danmakuSettings: model.danmakuSettings,
+                    danmakuCount: { model.danmakuCount },
+                    matchDanmaku: { picker = .danmaku },
                     speed: model.speed,
                     speedOptions: model.speedOptions,
                     selectSpeed: model.selectSpeed,
@@ -385,8 +399,17 @@ struct EpisodePlayerView: View {
                 EpisodePickerView(
                     episodes: episodes, currentID: model.state?.episodeId, select: model.switchEpisode
                 )
+            case .danmaku:
+                DanmakuMatchView(
+                    application: application,
+                    subjectName: model.state?.subjectName ?? "",
+                    match: model.matchDanmaku,
+                    cancel: model.cancelDanmakuMatch
+                )
             }
         }
+        // 自动连播到下一集后, 不应为新的一集匹配弹幕
+        .onChange(of: model.state?.episodeId) { if picker == .danmaku { picker = nil } }
         // 显示跳过按钮时, 返回键只隐藏按钮而不退出播放
         .onExitCommand(perform: model.isSkipButtonVisible ? { model.dismissSkip() } : nil)
         .onAppear { model.start(application: application, route: route) }
@@ -456,6 +479,8 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
     let player: AVPlayer
     let danmakuView: DanmakuHostView
     let danmakuSettings: DanmakuSettingsModel
+    let danmakuCount: () -> Int32?
+    let matchDanmaku: () -> Void
     let speed: Float
     let speedOptions: [Float]
     let selectSpeed: (Float) -> Void
@@ -498,7 +523,9 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
         context.coordinator.speedOptions = speedOptions
         context.coordinator.hasNextEpisode = hasNextEpisode
         controller.infoViewActions = infoViewActions
-        controller.customInfoViewControllers = [DanmakuSettingsPanelController(model: danmakuSettings)]
+        controller.customInfoViewControllers = [
+            DanmakuSettingsPanelController(model: danmakuSettings, count: danmakuCount, match: matchDanmaku),
+        ]
         if let overlay = controller.contentOverlayView {
             danmakuView.frame = overlay.bounds
             danmakuView.autoresizingMask = [.flexibleWidth, .flexibleHeight]

@@ -18,6 +18,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.io.files.SystemFileSystem
 import me.him188.ani.app.data.network.AniApiProvider
+import me.him188.ani.app.data.network.danmaku.AniDandanplayPoolSource
 import me.him188.ani.app.data.persistent.dataStores
 import me.him188.ani.app.data.persistent.database.AniDatabase
 import me.him188.ani.app.data.repository.player.PlaybackHistorySyncer
@@ -46,6 +47,7 @@ import me.him188.ani.app.platform.PermissionManager
 import me.him188.ani.app.platform.createAppRootCoroutineScope
 import me.him188.ani.app.platform.getCommonKoinModule
 import me.him188.ani.app.platform.startCommonKoinModule
+import me.him188.ani.danmaku.dandanplay.DandanplayPoolSource
 import me.him188.ani.datasources.api.source.MediaSourceKind
 import me.him188.ani.utils.io.SystemCacheDir
 import me.him188.ani.utils.io.absolutePath
@@ -123,6 +125,10 @@ internal fun startTvApplication(storage: TvAccountStorage): TvApplication {
     return TvApplication(koin, scope, accountId, storage)
 }
 
+/** 上游在服务器没有配置此开关时关闭. tvOS 版默认启用, 因此没有弹弹play 密钥也能取得弹弹play 弹幕. */
+private fun FeatureFlagManager.isDanmakuServerPoolEnabled(): Boolean =
+    config(FeatureFlag.DANMAKU_SERVER_POOL).boolean("enabled", true)
+
 private fun getTvosModules(context: IosContext, scope: CoroutineScope) = module {
     single<PermissionManager> { GrantedPermissionManager }
     single<CaptchaBrowserFactory> { UnsupportedCaptchaBrowserFactory }
@@ -141,8 +147,10 @@ private fun getTvosModules(context: IosContext, scope: CoroutineScope) = module 
             override val saveDir: String get() = context.files.defaultMediaCacheBaseDir.absolutePath
         }
     }
+    single<DandanplayPoolSource> {
+        AniDandanplayPoolSource(get<AniApiProvider>().danmakuApi, get<FeatureFlagManager>()::isDanmakuServerPoolEnabled)
+    }
     single<DanmakuRepository> {
-        val featureFlags = get<FeatureFlagManager>()
         DanmakuRepository(
             parentCoroutineContext = scope.coroutineContext,
             danmakuApi = get<AniApiProvider>().danmakuApi,
@@ -151,8 +159,7 @@ private fun getTvosModules(context: IosContext, scope: CoroutineScope) = module 
             getMediaCacheUseCase = get(),
             getSubjectEpisodeInfoBundleFlowUseCase = get(),
             settingsRepository = get(),
-            // 上游在服务器没有配置此开关时关闭. tvOS 版默认启用, 因此没有弹弹play 密钥也能取得弹弹play 弹幕.
-            serverPoolEnabled = { featureFlags.config(FeatureFlag.DANMAKU_SERVER_POOL).boolean("enabled", true) },
+            serverPoolEnabled = get<FeatureFlagManager>()::isDanmakuServerPoolEnabled,
         )
     }
     factory<MediaResolver> {

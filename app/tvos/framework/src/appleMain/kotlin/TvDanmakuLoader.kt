@@ -9,9 +9,11 @@
 
 package me.him188.ani.tvos
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,8 +37,12 @@ import me.him188.ani.danmaku.api.DanmakuEvent
 import me.him188.ani.danmaku.api.DanmakuInfo
 import me.him188.ani.danmaku.api.DanmakuLocation
 import me.him188.ani.danmaku.api.DanmakuServiceId
+import me.him188.ani.danmaku.api.provider.DanmakuFetchResult
+import me.him188.ani.danmaku.api.provider.DanmakuMatchInfo
 import me.him188.ani.danmaku.api.provider.DanmakuMatchMethod
 import me.him188.ani.danmaku.api.provider.DanmakuProviderId
+import me.him188.ani.danmaku.dandanplay.DandanplayPoolResult
+import me.him188.ani.danmaku.dandanplay.DandanplayPoolSource
 import me.him188.ani.danmaku.ui.DanmakuConfig
 import me.him188.ani.utils.coroutines.childScope
 import me.him188.ani.utils.logging.logger
@@ -76,6 +82,14 @@ data class TvDanmakuConfig(
     fun hasSameLayout(other: TvDanmakuConfig): Boolean = copy(alpha = other.alpha) == other
 }
 
+enum class TvDanmakuMatchResult {
+    SUCCESS,
+
+    /** 所选的剧集没有弹幕 */
+    NOT_FOUND,
+    FAILED,
+}
+
 /**
  * 加载剧集的弹幕, 并随 [player] 的进度发出. 不再使用时必须 [close].
  *
@@ -89,8 +103,8 @@ data class TvDanmakuConfig(
 class TvDanmakuLoader(
     application: TvApplication,
     player: TvPlayer,
-    subjectId: Int,
-    episodeId: Int,
+    private val subjectId: Int,
+    private val episodeId: Int,
     onConfig: (TvDanmakuConfig) -> Unit,
     onCount: (Int) -> Unit,
     onAdd: (TvDanmaku) -> Unit,
@@ -102,6 +116,8 @@ class TvDanmakuLoader(
     /** 加载和匹配在后台线程执行 */
     private val loaderScope = application.scope.childScope()
     private val callbackScope: CoroutineScope = loaderScope + Dispatchers.Main
+
+    private var matchJob: Job? = null
 
     /** 重新加载的次数. 变化时重新请求弹幕 */
     private val reloadCount = MutableStateFlow(0)
@@ -177,6 +193,40 @@ class TvDanmakuLoader(
         }
     }
 
+    /**
+     * 使用另一集的弹弹play 弹幕, 直到关闭. 没有弹幕或加载失败时, 保留目前的弹幕.
+     *
+     * 上游的手动匹配直接搜索弹弹play, 需要密钥. 这里由 Animeko 服务器根据 Bangumi 的剧集提供弹幕.
+     */
+    fun match(matchedSubjectId: Int, matchedEpisodeId: Int, onResult: (TvDanmakuMatchResult) -> Unit) {
+        matchJob?.cancel()
+        matchJob = callbackScope.launch {
+            val pool = try {
+                koin.get<DandanplayPoolSource>().byEpisode(matchedEpisodeId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logger.warn(e) { "Failed to match danmaku, episodeId=$matchedEpisodeId" }
+                null
+            }
+            val result = when (pool) {
+                is DandanplayPoolResult.Ready if pool.items.isNotEmpty() -> {
+                    val method = DanmakuMatchMethod.ExactId(matchedSubjectId, matchedEpisodeId)
+                    loader.overrideResults(subjectId, episodeId, DanmakuProviderId.Dandanplay, pool.toFetchResults(method))
+                    TvDanmakuMatchResult.SUCCESS
+                }
+
+                is DandanplayPoolResult.Ready, DandanplayPoolResult.Unmatched -> TvDanmakuMatchResult.NOT_FOUND
+                null -> TvDanmakuMatchResult.FAILED
+            }
+            onResult(result)
+        }
+    }
+
+    fun cancelMatch() {
+        matchJob?.cancel()
+    }
+
     fun close() {
         loaderScope.cancel()
     }
@@ -188,6 +238,17 @@ class TvDanmakuLoader(
         private fun retryDelay(attempt: Long): Duration = (1 shl attempt.coerceAtMost(5).toInt()).coerceAtMost(30).seconds
     }
 }
+
+/** 按弹幕的来源分组, 与上游的 `DandanplayDanmakuProvider` 相同. */
+private fun DandanplayPoolResult.Ready.toFetchResults(method: DanmakuMatchMethod): List<DanmakuFetchResult> =
+    items.groupBy { it.serviceId }.map { (serviceId, list) ->
+        DanmakuFetchResult(
+            DanmakuProviderId.Dandanplay,
+            DanmakuMatchInfo(serviceId, list.size, method),
+            list,
+            filteredDandanplayEpisodeId = episodeId,
+        )
+    }
 
 private fun DanmakuInfo.toTvDanmaku() = TvDanmaku(
     text = text,

@@ -175,6 +175,9 @@ private struct DanmakuPreviewColumn: View {
 /// 播放界面的信息面板中的弹幕设置, 调整时可以看到画面上的弹幕.
 struct DanmakuSettingsPanel: View {
     let model: DanmakuSettingsModel
+    /// 加载到的弹幕数量
+    let count: () -> Int32?
+    let match: () -> Void
 
     var body: some View {
         if let state = model.state {
@@ -182,12 +185,27 @@ struct DanmakuSettingsPanel: View {
                 HStack(alignment: .top, spacing: 48) {
                     column(state, properties: [.fontSize, .opacity, .displayArea, .speed], options: [])
                     column(state, properties: [.density, .strokeWidth, .fontWeight], options: [.enabled])
-                    column(state, properties: [], options: [.floating, .top, .bottom, .color])
+                    VStack(spacing: 16) {
+                        matchButton
+                        column(state, properties: [], options: [.floating, .top, .bottom, .color])
+                    }
+                    .focusSection()
                 }
                 .font(.callout)
                 .padding(.horizontal, 40)
                 .padding(.vertical, 24)
             }
+        }
+    }
+
+    private var matchButton: some View {
+        Button(action: match) {
+            HStack {
+                Text("匹配弹幕")
+                Spacer()
+                if let count = count() { Text("\(count) 条").foregroundStyle(.secondary) }
+            }
+            .padding(.vertical, 8)
         }
     }
 
@@ -207,8 +225,8 @@ struct DanmakuSettingsPanel: View {
 final class DanmakuSettingsPanelController: UIViewController {
     private let content: UIHostingController<DanmakuSettingsPanel>
 
-    init(model: DanmakuSettingsModel) {
-        content = UIHostingController(rootView: DanmakuSettingsPanel(model: model))
+    init(model: DanmakuSettingsModel, count: @escaping () -> Int32?, match: @escaping () -> Void) {
+        content = UIHostingController(rootView: DanmakuSettingsPanel(model: model, count: count, match: match))
         super.init(nibName: nil, bundle: nil)
         title = "弹幕"
         // 系统按最高的分页放置所有分页, 因此与「简介」的高度相同, 使「简介」位于屏幕底部.
