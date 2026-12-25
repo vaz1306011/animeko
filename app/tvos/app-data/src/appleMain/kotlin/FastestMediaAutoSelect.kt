@@ -1,0 +1,364 @@
+/*
+ * Copyright (C) 2024-2026 OpenAni and contributors.
+ *
+ * 此源代码的使用受 GNU AFFERO GENERAL PUBLIC LICENSE version 3 许可证的约束, 可以在以下链接找到该许可证.
+ * Use of this source code is governed by the GNU AGPLv3 license, which can be found at the following link.
+ *
+ * https://github.com/open-ani/ani/blob/main/LICENSE
+ */
+
+package me.him188.ani.app.domain.media.selector
+
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withTimeoutOrNull
+import me.him188.ani.app.data.models.episode.EpisodeInfo
+import me.him188.ani.app.data.models.preference.MediaPreference.Companion.ANY_FILTER
+import me.him188.ani.app.data.repository.media.EpisodePreferencesRepository
+import me.him188.ani.app.data.repository.player.EpisodePlayHistoryRepository
+import me.him188.ani.app.domain.media.fetch.MediaFetchSession
+import me.him188.ani.app.domain.media.fetch.MediaSourceFetchState
+import me.him188.ani.app.domain.media.fetch.isFinal
+import me.him188.ani.app.domain.media.resolver.PlaybackPreparation
+import me.him188.ani.app.domain.media.resolver.PreparedPlayback
+import me.him188.ani.app.domain.media.resolver.toEpisodeMetadata
+import me.him188.ani.app.domain.media.selector.MatchMetadata.SubjectMatchKind
+import me.him188.ani.app.domain.mediasource.GetMediaSelectorSourceTiersUseCase
+import me.him188.ani.app.domain.settings.GetMediaSelectorSettingsFlowUseCase
+import me.him188.ani.datasources.api.Media
+import me.him188.ani.datasources.api.source.MediaSourceKind
+import me.him188.ani.utils.logging.info
+import me.him188.ani.utils.logging.logger
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
+
+/** 一个数据源中的线路 */
+data class SourceChannel(
+    val mediaSourceId: String,
+    /** 线路或字幕组. `null` 表示任意 */
+    val alliance: String?,
+)
+
+/** @param wait 等待它的最长时间. 之后与其他数据源一起比较速度 */
+internal class PreferredChannel(val channel: SourceChannel, val wait: Duration)
+
+private val Media.channel get() = SourceChannel(mediaSourceId, properties.alliance)
+
+/** 用户为各个番剧手动选择的数据源, 一直有效, 直到 [clear]. */
+class ManualSourceStore(
+    private val repository: EpisodePreferencesRepository,
+    /** [repository] 保存 `MediaPreference` 的位置 */
+    private val store: DataStore<Preferences>,
+) {
+    /** 没有手动选择时为 `null` */
+    fun flow(subjectId: Int): Flow<SourceChannel?> = repository.mediaPreferenceFlow(subjectId).map { preference ->
+        preference.mediaSourceId?.takeIf { it != ANY_FILTER }?.let { sourceId ->
+            SourceChannel(sourceId, preference.alliance?.takeIf { it != ANY_FILTER })
+        }
+    }
+
+    /** 上游只在选择的资源变化时保存, 因此选择正在播放的资源时需要调用此方法. */
+    suspend fun set(subjectId: Int, media: Media) {
+        val preference = repository.mediaPreferenceFlow(subjectId).first()
+        repository.setMediaPreference(
+            subjectId, preference.copy(mediaSourceId = media.mediaSourceId, alliance = media.properties.alliance),
+        )
+        repository.setPreferredWebMediaSource(subjectId, media.mediaSourceId)
+    }
+
+    /** 恢复自动选源. */
+    suspend fun clear(subjectId: Int) {
+        store.edit { it.remove(stringPreferencesKey(subjectId.toString())) }
+        repository.removePreferredWebMediaSource(subjectId)
+    }
+}
+
+/**
+ * tvOS 的自动选源规则, 按顺序:
+ *
+ * 1. 用户为番剧手动选择过的数据源, 见 [ManualSourceStore].
+ * 2. 同一轮播放中, 上一次播放的数据源. 打开播放界面时开始新的一轮, 见 [startRound].
+ * 3. 最先可以播放的资源, 不考虑数据源的优先级. 各个数据源一有精确匹配的资源就开始解析, 不等待其他数据源.
+ *
+ * 都没有结果, 或关闭了快速选源时, 由上游的 [MediaAutoSelector] 代替第 3 步. 选中的资源由 [preparation] 直接交给播放器.
+ */
+class FastestMediaAutoSelectUseCase(
+    private val manualSources: ManualSourceStore,
+    private val preparation: PlaybackPreparation,
+    private val playHistory: EpisodePlayHistoryRepository,
+    private val getSettings: GetMediaSelectorSettingsFlowUseCase,
+    private val getSourceTiers: GetMediaSelectorSourceTiersUseCase,
+) : MediaSelectorAutoSelectUseCase {
+    /**
+     * @param selector 从中得到最后播放的资源, 包括手动选择和出错后更换的
+     * @param earlier [selector] 没有选择任何资源时使用
+     */
+    private class Previous(val selector: MediaSelector, val earlier: SourceChannel?) {
+        val channel get() = selector.selected.value?.channel ?: earlier
+    }
+
+    /** 本轮的上一次选择 */
+    private val previousSelection = MutableStateFlow<Previous?>(null)
+
+    /** 开始新的一轮播放, 不再沿用之前播放的数据源. */
+    fun startRound() {
+        previousSelection.value = null
+        preparation.clear()
+    }
+
+    override suspend fun invoke(session: MediaFetchSession, mediaSelector: MediaSelector): MediaAutoSelectOutcome {
+        val previous = previousSelection.value?.channel
+        previousSelection.value = Previous(mediaSelector, previous)
+        if (mediaSelector.selected.value != null) {
+            return MediaAutoSelectOutcome.Exhausted(MediaAutoSelectExhaustCause.PRECONDITION_SELECTED)
+        }
+
+        val start = TimeSource.Monotonic.markNow()
+        val settings = getSettings().first()
+        val request = session.request.first()
+        val manual = request.subjectId.toIntOrNull()?.let { manualSources.flow(it).first() }
+        if (manual != null && settings.autoEnableLastSelected) {
+            session.mediaSourceResults.firstOrNull { it.mediaSourceId == manual.mediaSourceId }?.enable()
+        }
+
+        val unresolvable = MutableStateFlow(emptySet<String>())
+        val race = MediaRace(
+            preferred = listOfNotNull(
+                manual?.let { PreferredChannel(it, FUZZY_MATCH_AFTER) },
+                previous?.let {
+                    val wait = settings.fastSelectWebLowTierToleranceDuration.coerceAtLeast(MIN_PREVIOUS_SOURCE_WAIT)
+                    PreferredChannel(it, wait)
+                },
+            ).distinctBy { it.channel.mediaSourceId },
+            includeOthers = settings.fastSelectWebKind,
+            timeout = FUZZY_MATCH_AFTER,
+        ) { media, episode ->
+            try {
+                val startPosition = playHistory.getResumePositionMillisByEpisodeId(episode.episodeId) ?: 0
+                preparation.prepare(media, episode.toEpisodeMetadata(), startPosition)
+            } catch (_: PreparedPlayback.UnresolvableException) {
+                unresolvable.update { it + media.mediaId }
+                null
+            }
+        }
+        val result = race.run(mediaSelector.autoSelectSnapshots(sourceSnapshots(session)), mediaSelector.selected)
+        val tiers = getSourceTiers().first()
+        return when (result) {
+            is MediaRace.Result.Won -> {
+                val media = result.candidate.result
+                val isPreferred = media.mediaSourceId == manual?.mediaSourceId || media.mediaSourceId == previous?.mediaSourceId
+                logger.info {
+                    "Selected: source=${media.mediaSourceId}, media=${media.mediaId}, preferred=$isPreferred, ${start.elapsedNow()}"
+                }
+                val reason = if (isPreferred) MediaAutoSelectReason.PREFERRED_SOURCE else MediaAutoSelectReason.WEB_INSTANT
+                preparation.handOff(result.playback)
+                if (mediaSelector.selectAutomatically(media, expectedSelection = null, SelectTrigger.AUTO_STARTUP) == null) {
+                    MediaAutoSelectOutcome.Rejected(media, reason)
+                } else {
+                    MediaAutoSelectOutcome.Selected(
+                        media, reason,
+                        if (isPreferred) MediaAutoSelectStage.PREFERRED_SOURCE else MediaAutoSelectStage.INSTANT,
+                        result.candidate.metadata.subjectMatchKind,
+                        tiers.get(media.mediaSourceId, media.properties.alliance),
+                    )
+                }
+            }
+
+            MediaRace.Result.Preempted -> MediaAutoSelectOutcome.Exhausted(MediaAutoSelectExhaustCause.PREEMPTED)
+            MediaRace.Result.NoneAvailable -> {
+                logger.info { "No media is available after ${start.elapsedNow()}, unresolvable: ${unresolvable.value.size}" }
+                MediaAutoSelector(mediaSelector).select(
+                    session,
+                    MediaAutoSelector.Config(
+                        blacklist = unresolvable.value,
+                        web = MediaAutoSelector.Web(
+                            sourceTiers = tiers,
+                            fastSelect = settings.fastSelectWebKind,
+                            exactMatchAfter = Duration.ZERO,
+                            fuzzyMatchAfter = (FUZZY_MATCH_AFTER - start.elapsedNow()).coerceAtLeast(Duration.ZERO),
+                        ),
+                        fallbackToOtherKinds = true,
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun sourceSnapshots(session: MediaFetchSession): Flow<List<MediaSourceSelectionSnapshot>> {
+        if (session.mediaSourceResults.isEmpty()) return flowOf(emptyList())
+        return combine(
+            session.mediaSourceResults.map { source ->
+                combine(source.state, source.results) { state, results ->
+                    // 结束状态可能先于对应的结果到达, 此时读取已经发布的最终结果
+                    val currentResults = if (state.isFinal) source.results.first() else results
+                    MediaSourceSelectionSnapshot(
+                        source.mediaSourceId, source.kind,
+                        if (source.state.value == state) state else MediaSourceFetchState.Working,
+                        currentResults,
+                    )
+                }
+            },
+        ) { it.toList() }
+    }
+
+    private companion object {
+        private val logger = logger<FastestMediaAutoSelectUseCase>()
+
+        /** 与上游相同, 超过此时间后允许模糊匹配 */
+        private val FUZZY_MATCH_AFTER = 15.seconds
+        private val MIN_PREVIOUS_SOURCE_WAIT = 3.seconds
+    }
+}
+
+/**
+ * 同时尝试各个 Web 数据源中的资源, 得到 [preferred] 中的或首个可以播放的.
+ *
+ * 同一数据源的资源按偏好逐个尝试, 因此对每个网站最多同时发起一个请求.
+ *
+ * @param preferred 依次等待的数据源. 其中没有精确匹配的资源时, 也使用模糊匹配的
+ * @param includeOthers 是否也尝试其他数据源, 只使用其中精确匹配的资源
+ * @param timeout 从开始起, 等待其他数据源的时间
+ * @param prepare 准备播放资源, 无法播放时返回 `null`. 没有被选中的结果会关闭
+ */
+internal class MediaRace<T : AutoCloseable>(
+    private val preferred: List<PreferredChannel>,
+    private val includeOthers: Boolean,
+    private val timeout: Duration,
+    private val prepare: suspend (Media, EpisodeInfo) -> T?,
+) {
+    sealed interface Result<out T> {
+        class Won<T>(val candidate: MaybeExcludedMedia.Included, val playback: T) : Result<T>
+
+        /** 没有可以播放的资源, 或已经超时 */
+        data object NoneAvailable : Result<Nothing>
+
+        /** 等待期间用户选择了资源 */
+        data object Preempted : Result<Nothing>
+    }
+
+    suspend fun run(snapshots: Flow<MediaAutoSelectSnapshot>, selected: Flow<Media?>): Result<T> {
+        val prepared = MutableStateFlow(emptyList<T>())
+        var used: T? = null
+        try {
+            val result = race(snapshots, selected) { playback -> prepared.update { it + playback } }
+            if (result is Result.Won) used = result.playback
+            return result
+        } finally {
+            prepared.value.forEach { if (it !== used) it.close() }
+        }
+    }
+
+    private suspend fun race(
+        snapshots: Flow<MediaAutoSelectSnapshot>,
+        selected: Flow<Media?>,
+        onPrepared: (T) -> Unit,
+    ): Result<T> = coroutineScope {
+        val latest = MutableStateFlow<MediaAutoSelectSnapshot?>(null)
+        val result = CompletableDeferred<Result<T>>()
+        launch { snapshots.collect { latest.value = it } }
+        launch {
+            selected.first { it != null }
+            result.complete(Result.Preempted)
+        }
+        launch {
+            val deadline = launch { delay(timeout) }
+            // 查询会话中的数据源是固定的
+            val sourceIds = latest.filterNotNull().first().sources
+                .filter { it.kind == MediaSourceKind.WEB }.map { it.mediaSourceId }
+            val attempts = sourceIds.associateWith { CompletableDeferred<Result.Won<T>?>() }
+                .filterKeys { id -> includeOthers || preferred.any { it.channel.mediaSourceId == id } }
+            val fastest = CompletableDeferred<Result.Won<T>?>()
+            launch {
+                attempts.map { (sourceId, attempt) ->
+                    launch {
+                        val won = trySource(sourceId, latest.filterNotNull(), onPrepared)
+                        attempt.complete(won)
+                        if (won != null) fastest.complete(won)
+                    }
+                }.joinAll()
+                fastest.complete(null)
+            }
+
+            val won = preferred.firstNotNullOfOrNull { source ->
+                attempts[source.channel.mediaSourceId]?.let { withTimeoutOrNull(source.wait) { it.await() } }
+            } ?: select<Result.Won<T>?> {
+                // 同时完成时使用前者
+                fastest.onAwait { it }
+                deadline.onJoin { null }
+            }
+            result.complete(won ?: Result.NoneAvailable)
+        }
+        result.await().also { coroutineContext.cancelChildren() }
+    }
+
+    private suspend fun trySource(
+        sourceId: String,
+        snapshots: Flow<MediaAutoSelectSnapshot>,
+        onPrepared: (T) -> Unit,
+    ): Result.Won<T>? {
+        val channel = preferred.find { it.channel.mediaSourceId == sourceId }?.channel
+        val tried = mutableSetOf<String>()
+        while (true) {
+            var next: MaybeExcludedMedia.Included? = null
+            val current = snapshots.first { snapshot ->
+                next = snapshot.findCandidate(sourceId, channel, tried)
+                next != null || snapshot.isExhausted(sourceId)
+            }
+            val candidate = next ?: return null
+            tried += candidate.result.mediaId
+            // 有候选时条目信息已经加载. 不能使用查询会话中的剧集, 因为各集共用一个会话
+            val episode = current.context.episodeInfo ?: return null
+            prepare(candidate.result, episode)?.let {
+                onPrepared(it)
+                return Result.Won(candidate, it)
+            }
+        }
+    }
+
+    private fun MediaAutoSelectSnapshot.isExhausted(sourceId: String): Boolean {
+        val source = sources.first { it.mediaSourceId == sourceId }
+        // 有资源时, 需要条目信息才能判断是否匹配
+        return source.state.isFinal && (source.results.isEmpty() || context.allFieldsLoaded())
+    }
+
+    private fun MediaAutoSelectSnapshot.findCandidate(
+        sourceId: String,
+        preferredChannel: SourceChannel?,
+        tried: Set<String>,
+    ): MaybeExcludedMedia.Included? {
+        if (!context.allFieldsLoaded()) return null
+        val all = candidates.filter {
+            it.result.mediaSourceId == sourceId && it.result.kind == MediaSourceKind.WEB && it.result.mediaId !in tried
+        }
+        val matched = all.filter { it.metadata.subjectMatchKind == SubjectMatchKind.EXACT }.ifEmpty {
+            // 查询结束前可能还会有精确匹配的资源
+            if (preferredChannel != null && sources.first { it.mediaSourceId == sourceId }.state.isFinal) all else emptyList()
+        }
+        if (matched.isEmpty()) return null
+        val sameChannel = matched.filter { it.result.properties.alliance == preferredChannel?.alliance }
+        val eligible = sameChannel.ifEmpty { matched }
+        val media = MediaSelectionDecider.findByPreference(
+            eligible, preference.copy(alliance = ANY_FILTER, mediaSourceId = ANY_FILTER), availableAlliances, context, settings,
+        )
+        return eligible.find { it.result == media }
+    }
+}

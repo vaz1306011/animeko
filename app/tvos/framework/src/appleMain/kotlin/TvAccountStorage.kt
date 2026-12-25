@@ -32,6 +32,7 @@ import me.him188.ani.app.data.repository.player.EpisodePlayHistoryRepositoryImpl
 import me.him188.ani.app.data.repository.player.PlaybackHistorySyncer
 import me.him188.ani.app.data.repository.user.TokenRepository
 import me.him188.ani.app.data.repository.user.UserRepository
+import me.him188.ani.app.domain.media.selector.ManualSourceStore
 import me.him188.ani.app.domain.media.selector.MediaSelectorEventSavePreferenceUseCase
 import me.him188.ani.app.domain.media.selector.eventHandling
 import me.him188.ani.app.platform.IosContext
@@ -230,6 +231,7 @@ internal fun accountModule(storage: TvAccountStorage, accountId: String): Module
                 get<AniDatabase>().preferredWebMediaSourceDao(),
             )
         }
+        single { ManualSourceStore(get(), stores.preferredAllianceStore) }
         single<EpisodePlayHistoryRepository> {
             EpisodePlayHistoryRepositoryImpl(
                 dataStore = stores.episodeHistoryStore,

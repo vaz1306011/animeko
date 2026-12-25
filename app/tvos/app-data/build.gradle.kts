@@ -61,6 +61,10 @@ kotlin {
             implementation(libs.ktor.network)
         }
     }
+    sourceSets.commonTest.dependencies {
+        implementation(kotlin("test"))
+        implementation(libs.kotlinx.coroutines.test)
+    }
     sourceSets.nativeMain.dependencies {
         implementation(libs.kotlinx.io.okio)
     }

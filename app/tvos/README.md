@@ -31,6 +31,16 @@
 - 没有缓存和 BT：与 Android TV 版相同，使用 `enableMediaCache = false` 的装配。
 - 没有 FFmpeg。
 
+## 自动选源
+
+由 `FastestMediaAutoSelectUseCase` 按顺序选择：
+
+1. 为番剧手动选择过的数据源。一直有效，在播放时的「数据源」面板中选择「取消手动选择」后恢复自动选源。
+2. 同一轮播放中上一次播放的数据源，例如自动连播和切换剧集时。退出播放界面后，下次播放是新的一轮。
+3. 最先可以播放的资源，不考虑数据源的优先级。各个数据源一有精确匹配的资源就同时开始解析，并检查服务器能否提供视频。
+
+没有结果、超过 15 秒或关闭了「快速选源」时，第 3 步使用上游的规则。
+
 ## 多账号的数据
 
 每个账号（包括游客）的登录状态、数据库、观看记录和选源偏好分别保存在 `accounts/<ID>/`，播放器设定、数据源等由整台电视共用。启动时直接使用 `current-account` 中的账号，没有时为游客。目录结构和分类见 `TvAccountStorage`。
@@ -53,6 +63,12 @@
 
 ```shell
 ./gradlew -p app/tvos :application:compileKotlinTvosArm64 :application:compileKotlinTvosSimulatorArm64
+```
+
+单元测试在 tvOS 模拟器中运行，需要 macOS：
+
+```shell
+./gradlew -p app/tvos :app-data:tvosSimulatorArm64Test
 ```
 
 ## 运行 App

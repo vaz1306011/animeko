@@ -104,9 +104,9 @@ struct SourceSettingsView: View {
                 )
             }
         }
-        toggle(state, .fastSelect, title: "快速选源", message: "找到合适的资源就开始播放，不等待所有数据源")
+        toggle(state, .fastSelect, title: "快速选源", message: "使用最先可以播放的资源，不等待所有数据源")
         SettingsPicker(
-            title: "等待优先数据源的时间", systemImage: "timer",
+            title: "切换剧集时等待上一集数据源的时间", systemImage: "timer",
             options: model.waitOptions, selection: state.waitSeconds, text: \.waitText,
             onSelect: model.setWaitSeconds
         )
@@ -261,7 +261,6 @@ private extension TvSourceSubscription {
 private extension Int32 {
     var waitText: String {
         switch self {
-        case 0: "不等待"
         case ..<0: "一直等待"
         default: "\(self) 秒"
         }

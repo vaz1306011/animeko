@@ -43,6 +43,8 @@ import me.him188.ani.app.domain.foundation.LoadError
 import me.him188.ani.app.domain.media.fetch.MediaSourceFetchState
 import me.him188.ani.app.domain.media.fetch.MediaSourceManager
 import me.him188.ani.app.domain.media.resolver.MediaResolver
+import me.him188.ani.app.domain.media.selector.FastestMediaAutoSelectUseCase
+import me.him188.ani.app.domain.media.selector.ManualSourceStore
 import me.him188.ani.app.domain.media.selector.MaybeExcludedMedia
 import me.him188.ani.app.domain.player.VideoLoadingState
 import me.him188.ani.app.domain.player.extension.AutoSelectExtension
@@ -112,6 +114,8 @@ class TvEpisodePlaybackState(
     val options: List<TvMediaOption>,
     /** 没有选择时为 `null` */
     val selectedOptionId: String?,
+    /** 是否为这部番剧手动选择过数据源. 之后播放时总是优先使用它 */
+    val hasManualSource: Boolean,
     /** 已经查询完毕的数据源数量 */
     val completedSourceCount: Int,
     val totalSourceCount: Int,
@@ -119,6 +123,8 @@ class TvEpisodePlaybackState(
 
 /**
  * 播放一个条目的剧集: 查询数据源, 自动选源, 出错时换源, 从上次的进度继续播放, 保存进度, 标记看过和自动连播.
+ *
+ * 同一个对象播放的剧集为一轮, 自动选源时优先使用本轮上一次播放的数据源, 规则见 [FastestMediaAutoSelectUseCase].
  *
  * 由上游的 [EpisodeFetchSelectPlayState] 实现. 必须在主线程使用, 回调也在主线程执行. 不再使用时必须 [close].
  *
@@ -130,7 +136,7 @@ class TvEpisodePlaybackState(
 class TvEpisodePlayback(
     private val application: TvApplication,
     private val player: TvPlayer,
-    subjectId: Int,
+    private val subjectId: Int,
     episodeId: Int,
     private val onState: (TvEpisodePlaybackState) -> Unit,
     onSpeed: (Float, List<Float>) -> Unit,
@@ -141,6 +147,7 @@ class TvEpisodePlayback(
     private val resolver = koin.get<MediaResolver>()
 
     private val settings = koin.get<SettingsRepository>()
+    private val manualSources = koin.get<ManualSourceStore>()
 
     /** 本次播放中选择的倍速, 切换剧集后仍然有效 */
     private val selectedSpeed = MutableStateFlow<Float?>(null)
@@ -170,6 +177,7 @@ class TvEpisodePlayback(
     private val callbackJob: Job
 
     init {
+        koin.get<FastestMediaAutoSelectUseCase>().startRound()
         callbackJob = backgroundScope.launch(Dispatchers.Main) {
             awaitMediaSources()
             playState.onUIReady()
@@ -218,11 +226,18 @@ class TvEpisodePlayback(
         player.mediampPlayer.play()
     }
 
-    /** 选择资源, 从当前进度继续播放. 会记住此选择, 之后优先使用相同的数据源. */
+    /** 选择资源, 从当前进度继续播放. 会记住此选择, 之后总是优先使用相同的数据源, 直到 [clearManualSource]. */
     fun selectOption(option: TvMediaOption) {
         backgroundScope.launch {
-            playState.episodeSessionFlow.value.fetchSelectFlow.first()?.mediaSelector?.select(option.media)
+            val selector = playState.episodeSessionFlow.value.fetchSelectFlow.first()?.mediaSelector ?: return@launch
+            if (!selector.select(option.media)) manualSources.set(subjectId, option.media)
         }
+    }
+
+    /** 恢复自动选源, 不影响正在播放的资源. */
+    fun clearManualSource() {
+        // 立即关闭播放界面时也需要保存
+        application.scope.launch(Dispatchers.Default) { manualSources.clear(subjectId) }
     }
 
     /** 设置本次播放的倍速. 开启了记住倍速时也用于之后的播放. */
@@ -274,11 +289,15 @@ class TvEpisodePlayback(
     private fun observeState(session: EpisodeSession): Flow<TvEpisodePlaybackState> = combine(
         session.infoBundleFlow.onStart { emit(null) },
         session.infoLoadErrorStateFlow,
-        session.fetchSelectFlow.onStart { emit(null) }.flatMapLatest { observeMedia(it) },
+        combine(
+            session.fetchSelectFlow.onStart { emit(null) }.flatMapLatest { observeMedia(it) },
+            manualSources.flow(subjectId).map { it != null }.distinctUntilChanged(),
+            ::Pair,
+        ),
         playState.playerSession.videoLoadingState,
         player.mediampPlayer.state.map { it.mediaStatus == MediaStatus.Idle }.distinctUntilChanged(),
-    ) { info, error, media, loadingState, isPlayerIdle ->
-        buildState(session.episodeId, info, error, media, loadingState, isPlayerIdle)
+    ) { info, error, (media, hasManualSource), loadingState, isPlayerIdle ->
+        buildState(session.episodeId, info, error, media, hasManualSource, loadingState, isPlayerIdle)
     }
 
     private class MediaState(
@@ -329,6 +348,7 @@ class TvEpisodePlayback(
         info: SubjectEpisodeInfoBundle?,
         error: LoadError?,
         media: MediaState,
+        hasManualSource: Boolean,
         loadingState: VideoLoadingState,
         isPlayerIdle: Boolean,
     ) = TvEpisodePlaybackState(
@@ -354,6 +374,7 @@ class TvEpisodePlayback(
         },
         options = media.options,
         selectedOptionId = media.selectedId,
+        hasManualSource = hasManualSource,
         completedSourceCount = media.completedSourceCount,
         totalSourceCount = media.totalSourceCount,
     )
