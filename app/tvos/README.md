@@ -18,7 +18,7 @@
 | `:framework` | 供 Xcode 使用的 `AnimekoKit.framework`：App 启动入口，以及供 SwiftUI 使用的条目、剧集播放、登录和弹幕接口 |
 | `app/` | SwiftUI App、Top Shelf 扩展与 Xcode 工程 |
 
-分页的名称和顺序与 Android TV 版相同：搜索、探索、时间表、追番，另有「我的」，用于管理账号和打开设置。设置由整台电视共用，目前只有弹幕。
+分页的名称和顺序与 Android TV 版相同：搜索、探索、时间表、追番，另有「我的」，用于管理账号和打开设置。设置由整台电视共用，分为播放和弹幕两部分。
 
 ## tvOS 的限制
 
@@ -78,7 +78,9 @@ xcrun simctl spawn booted log stream --predicate 'subsystem == "org.openani.anim
 
 ## 播放与进度同步
 
-选源、自动换源、连播、续播和标记看过使用上游的 `EpisodeFetchSelectPlayState` 及其扩展，由 `TvEpisodePlayback` 装配。
+选源、自动换源、连播、续播和标记看过使用上游的 `EpisodeFetchSelectPlayState` 及其扩展，由 `TvEpisodePlayback` 装配。`TvPlaybackSettings` 读写上游的播放设置，包括自动连播、自动标记看过、出错时自动换源和倍速。
+
+播放时在控制栏的「倍速」菜单中选择倍速。菜单通过 mediamp 设置倍速，因此暂停、缓冲和切换剧集后仍然有效；系统自带的倍速菜单不经过 mediamp，已隐藏。
 
 登录并收藏条目后，可以在选集列表长按一集，手动标记看过或取消看过。
 
