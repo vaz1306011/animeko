@@ -71,6 +71,7 @@ final class EpisodePlayerModel {
             }
         )
         self.player = player
+        danmakuView.player = player.avPlayer
         playback = TvEpisodePlayback(
             application: application, player: player, subjectId: route.subjectID, episodeId: route.episodeID,
             onState: { [weak self] state in
@@ -173,6 +174,8 @@ final class EpisodePlayerModel {
         guard status != snapshot.status else { return }
         status = snapshot.status
         danmakuView.isPlaying = status == .playing
+        // 加载新视频时先隐藏弹幕, 画面开始播放后由 DanmakuHostView 显示
+        if status == .opening { danmakuView.isHidden = true }
         logger.notice("status: \(snapshot.status.name, privacy: .public) at \(snapshot.positionMillis) ms")
         if let error = snapshot.errorMessage {
             logger.error("player error: \(error, privacy: .public)")

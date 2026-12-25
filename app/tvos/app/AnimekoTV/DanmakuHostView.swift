@@ -8,12 +8,13 @@
  */
 
 import AnimekoKit
+import AVFoundation
 import UIKit
 
 /// 绘制弹幕的图层. 放置规则与上游 Compose 版的 DanmakuHost 相同:
 /// 同一轨道内的弹幕不会重叠, 没有空闲轨道时丢弃新弹幕.
 ///
-/// 弹幕位置是 `clock` 的纯函数, `clock` 只在播放时前进, 因此暂停时弹幕静止.
+/// 弹幕位置是 `clock` 的纯函数, `clock` 只在播放时前进, 因此暂停和缓冲时弹幕静止.
 final class DanmakuHostView: UIView {
     private struct Item {
         let danmaku: TvDanmaku
@@ -62,6 +63,10 @@ final class DanmakuHostView: UIView {
     private var clock: TimeInterval = 0
     private var displayLink: CADisplayLink?
 
+    /// 弹幕所在的视频. 没有视频时, 弹幕只由 `isPlaying` 控制
+    weak var player: AVPlayer?
+
+    /// 播放器在缓冲时也可能是播放状态, 因此还需要检查 `isVideoMoving`
     var isPlaying = false {
         didSet { displayLink?.isPaused = !isPlaying }
     }
@@ -341,9 +346,18 @@ final class DanmakuHostView: UIView {
     }
 
     @objc private func tick(_ link: CADisplayLink) {
+        guard isVideoMoving else { return }
+        isHidden = false
         // 限制单帧步长, 避免卡顿后弹幕瞬移
         clock += min(link.targetTimestamp - link.timestamp, 0.1)
         updatePositions()
+    }
+
+    /// 视频的时间是否正在前进
+    private var isVideoMoving: Bool {
+        guard let player else { return true }
+        guard let timebase = player.currentItem?.timebase else { return false }
+        return CMTimebaseGetRate(timebase) > 0
     }
 
     private func updatePositions() {
