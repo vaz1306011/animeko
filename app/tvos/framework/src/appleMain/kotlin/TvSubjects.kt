@@ -31,6 +31,7 @@ import me.him188.ani.app.data.models.episode.displayName
 import me.him188.ani.app.data.models.player.EpisodeHistory
 import me.him188.ani.app.data.models.player.playProgress
 import me.him188.ani.app.data.models.preference.NsfwMode
+import me.him188.ani.app.data.models.subject.ContinueWatchingStatus
 import me.him188.ani.app.data.models.subject.RelatedSubjectInfo
 import me.him188.ani.app.data.models.subject.SubjectCollectionCounts
 import me.him188.ani.app.data.models.subject.SubjectCollectionInfo
@@ -53,7 +54,10 @@ import me.him188.ani.app.domain.episode.EpisodeCompletionContext.isKnownOnAir
 import me.him188.ani.app.domain.episode.findNeighborEpisode
 import me.him188.ani.app.domain.search.SubjectSearchQuery
 import me.him188.ani.app.domain.search.withNsfwFilter
+import me.him188.ani.app.tools.WeekFormatter
+import me.him188.ani.datasources.api.EpisodeSort
 import me.him188.ani.datasources.api.PackedDate
+import me.him188.ani.datasources.api.toLocalDateOrNull
 import me.him188.ani.datasources.api.topic.UnifiedCollectionType
 import me.him188.ani.utils.coroutines.childScope
 import me.him188.ani.utils.logging.logger
@@ -63,6 +67,8 @@ class TvSubject(
     val id: Int,
     val name: String,
     val imageUrl: String,
+    /** 观看进度, 例如 `继续观看 03`. 只有 [TvSubjectCatalog.followed] 提供 */
+    val progressText: String? = null,
 )
 
 /** 播放过的剧集, 包含从其他设备同步来的记录. */
@@ -90,11 +96,13 @@ class TvSubjectCatalog(private val application: TvApplication) {
             }
         }
 
-    /** 用户在追的条目, 有新剧集可看的在前. 需要登录. */
+    /** 收藏为在看的条目, 有新剧集可看的在前. 需要登录. */
     fun followed(onUpdate: (TvSubjectPage) -> Unit): TvSubjectPager =
         pager(onUpdate) { mode ->
             koin.get<FollowedSubjectsRepository>().followedSubjectsPager().map { page ->
-                page.map { it.subjectInfo }.filter { it.isVisible(mode) }.map { it.toTvSubject() }
+                page.filter { it.subjectInfo.isVisible(mode) }.map {
+                    it.subjectInfo.toTvSubject(it.subjectProgressInfo.continueWatchingStatus.toProgressText())
+                }
             }
         }
 
@@ -150,30 +158,6 @@ class TvCollectionCountsObserver(
 
 class TvCollectionCounts internal constructor(private val counts: SubjectCollectionCounts) {
     fun get(type: TvCollectionType): Int = counts.getCount(type.toUnified())
-}
-
-/**
- * 观察最近播放的剧集, 每个条目只包含最近的一集. 不再使用时必须 [close]. 回调在主线程执行.
- */
-class TvPlayHistoryObserver(
-    application: TvApplication,
-    onUpdate: (List<TvPlayHistory>) -> Unit,
-) {
-    private val scope: CoroutineScope = application.scope.childScope()
-
-    init {
-        scope.launch(Dispatchers.Main) {
-            application.koin.get<EpisodePlayHistoryRepository>().flow
-                .map { it.toRecentHistories(MAX_COUNT) }
-                .collect { onUpdate(it) }
-        }
-    }
-
-    fun close() = scope.cancel()
-
-    private companion object {
-        const val MAX_COUNT = 20
-    }
 }
 
 /** 每个条目最近播放的一集, 最近的在前. */
@@ -378,7 +362,29 @@ class TvSubjectDetailsLoader(
     }
 }
 
-private fun SubjectInfo.toTvSubject() = TvSubject(subjectId, displayName, imageLarge)
+private fun SubjectInfo.toTvSubject(progressText: String? = null) =
+    TvSubject(subjectId, displayName, imageLarge, progressText)
+
+/** 文字与其他平台的 `SubjectProgressState.buttonText` 相同. */
+private fun ContinueWatchingStatus.toProgressText(): String = when (this) {
+    ContinueWatchingStatus.Start -> "开始观看"
+    is ContinueWatchingStatus.Continue -> "继续观看 ${renderEpAndSort(episodeEp, episodeSort)}"
+    is ContinueWatchingStatus.Watched ->
+        nextEpisodeAirDate.toLocalDateOrNull()?.let { "${WeekFormatter.System.format(it)}更新" }
+            ?: "看过 ${renderEpAndSort(episodeEp, episodeSort)}"
+
+    is ContinueWatchingStatus.NotOnAir ->
+        airDate.toLocalDateOrNull()?.let { "${WeekFormatter.System.format(it)}开播" } ?: "还未开播"
+
+    ContinueWatchingStatus.Done -> "已看完"
+}
+
+private fun renderEpAndSort(ep: EpisodeSort?, sort: EpisodeSort?): String = when {
+    ep == null -> sort.toString()
+    sort == null -> ep.toString()
+    ep.number == 0f || ep == sort -> sort.toString() // 有些 SP 只有 sort, ep 为 0
+    else -> "$ep ($sort)"
+}
 
 private fun RelatedSubjectInfo.toTvRelatedSubject() = TvRelatedSubject(
     TvSubject(subjectId, displayName, image.orEmpty()),

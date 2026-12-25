@@ -13,7 +13,6 @@ import SwiftUI
 @MainActor
 @Observable
 final class ExplorationModel {
-    private(set) var histories: [TvPlayHistory] = []
     private(set) var followed: TvSubjectPage?
     private(set) var trending: TvSubjectPage?
     private var isRefreshingFollowed = false
@@ -22,8 +21,6 @@ final class ExplorationModel {
 
     @ObservationIgnored
     private let application: TvApplication
-    @ObservationIgnored
-    private var historyObserver: TvPlayHistoryObserver?
     @ObservationIgnored
     private var followedPager: TvSubjectPager?
     @ObservationIgnored
@@ -34,10 +31,7 @@ final class ExplorationModel {
     }
 
     func start() {
-        guard historyObserver == nil else { return }
-        historyObserver = TvPlayHistoryObserver(application: application) { [weak self] histories in
-            MainActor.assumeIsolated { self?.histories = histories }
-        }
+        guard trendingPager == nil else { return }
         trendingPager = TvSubjectCatalog(application: application).trending { [weak self] page in
             MainActor.assumeIsolated { self?.trending = page }
         }
@@ -53,7 +47,7 @@ final class ExplorationModel {
         loadFollowed()
     }
 
-    /// 「在看」只在开始观察时从服务器更新, 因此刷新时需要重新创建.
+    /// 「继续观看」只在开始观察时从服务器更新, 因此刷新时需要重新创建.
     private func loadFollowed() {
         followedPager?.close()
         followedPager = TvSubjectCatalog(application: application).followed { [weak self] page in
@@ -76,20 +70,9 @@ struct ExplorationView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 56) {
-                if !model.histories.isEmpty {
-                    SubjectRow(title: "继续观看") {
-                        ForEach(model.histories, id: \.subject.id) { history in
-                            SubjectCard(
-                                subject: history.subject,
-                                caption: "第 \(history.episodeSort) 话",
-                                progress: history.progress
-                            )
-                        }
-                    }
-                }
                 if isLoggedIn, let followed = model.followed, !followed.items.isEmpty {
-                    SubjectRow(title: "在看") {
-                        ForEach(followed.items, id: \.id) { SubjectCard(subject: $0) }
+                    SubjectRow(title: "继续观看") {
+                        ForEach(followed.items, id: \.id) { SubjectCard(subject: $0, caption: $0.progressText) }
                     }
                 }
                 VStack(alignment: .leading, spacing: 32) {
