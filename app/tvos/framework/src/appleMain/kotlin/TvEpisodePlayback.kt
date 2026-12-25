@@ -18,6 +18,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -120,6 +121,7 @@ class TvEpisodePlaybackState(
  * @param player 由此对象管理, [close] 时会一并关闭
  * @param onState 剧集, 加载状态或可选资源变化时调用
  * @param onSpeed 倍速变化时调用, 参数为当前倍速和可以选择的倍速
+ * @param onNextEpisode 下一集变化时调用, 参数为剧集 ID. 没有下一集或下一集还没有播出时为 `null`
  */
 class TvEpisodePlayback(
     private val application: TvApplication,
@@ -128,6 +130,7 @@ class TvEpisodePlayback(
     episodeId: Int,
     private val onState: (TvEpisodePlaybackState) -> Unit,
     onSpeed: (Float, List<Float>) -> Unit,
+    onNextEpisode: (Int?) -> Unit,
 ) {
     private val koin = application.koin
     private val backgroundScope: CoroutineScope = application.scope.childScope()
@@ -150,7 +153,7 @@ class TvEpisodePlayback(
             PlaybackSpeedExtension.Factory(speed),
             RememberPlayProgressExtension,
             MarkAsWatchedExtension,
-            SwitchNextEpisodeExtension.Factory { findNextEpisode(subjectId, it) },
+            SwitchNextEpisodeExtension.Factory { nextEpisodeFlow(subjectId, it).first() },
             SwitchMediaOnPlayerErrorExtension,
             AutoSelectExtension,
             SaveMediaPreferenceExtension,
@@ -176,6 +179,15 @@ class TvEpisodePlayback(
                 onSpeed(speed, settings.videoScaffoldConfig.flow.first().speedOptions())
             }
         }
+        backgroundScope.launch(Dispatchers.Main) {
+            @OptIn(ExperimentalCoroutinesApi::class)
+            playState.episodeSessionFlow.flatMapLatest { session ->
+                nextEpisodeFlow(subjectId, session.episodeId)
+                    .catch { logger.warn(it) { "Failed to find next episode, episodeId=${session.episodeId}" } }
+                    // 切换剧集后, 在找到新的下一集前不能使用上一次的结果
+                    .onStart { emit(null) }
+            }.distinctUntilChanged().collect { onNextEpisode(it) }
+        }
     }
 
     /**
@@ -194,6 +206,12 @@ class TvEpisodePlayback(
 
     fun switchEpisode(episodeId: Int) {
         backgroundScope.launch { playState.switchEpisode(episodeId) }
+    }
+
+    /** 从头播放当前剧集. 暂停时也会开始播放. */
+    fun restart() {
+        player.mediampPlayer.seekTo(0)
+        player.mediampPlayer.play()
     }
 
     /** 选择资源, 从当前进度继续播放. 会记住此选择, 之后优先使用相同的数据源. */
@@ -240,12 +258,13 @@ class TvEpisodePlayback(
         }
     }
 
-    private suspend fun findNextEpisode(subjectId: Int, episodeId: Int): Int? {
-        val subject = koin.get<SubjectCollectionRepository>().subjectCollectionFlow(subjectId).first()
-        return subject.episodes.findNeighborEpisode(episodeId, offset = 1)
-            ?.takeIf { it.episodeInfo.isKnownCompleted(subject.recurrence) }
-            ?.episodeId
-    }
+    /** 自动连播和界面的「下一集」都使用此结果 */
+    private fun nextEpisodeFlow(subjectId: Int, episodeId: Int): Flow<Int?> =
+        koin.get<SubjectCollectionRepository>().subjectCollectionFlow(subjectId).map { subject ->
+            subject.episodes.findNeighborEpisode(episodeId, offset = 1)
+                ?.takeIf { it.episodeInfo.isKnownCompleted(subject.recurrence) }
+                ?.episodeId
+        }
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private fun observeState(session: EpisodeSession): Flow<TvEpisodePlaybackState> = combine(

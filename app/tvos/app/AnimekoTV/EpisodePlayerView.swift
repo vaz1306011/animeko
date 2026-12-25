@@ -20,6 +20,8 @@ final class EpisodePlayerModel {
     private(set) var state: TvEpisodePlaybackState?
     private(set) var speed: Float = 1
     private(set) var speedOptions: [Float] = []
+    /// 没有可以播放的下一集时为 `nil`
+    private(set) var nextEpisodeID: Int32?
     /// 正在提示跳过的片头或片尾
     private(set) var skipSegment: TvSkipSegment? { didSet { restartSkipTimeout() } }
     var isTransportBarVisible = false {
@@ -79,6 +81,9 @@ final class EpisodePlayerModel {
                     self?.speed = speed.floatValue
                     self?.speedOptions = options.map(\.floatValue)
                 }
+            },
+            onNextEpisode: { [weak self] episodeID in
+                MainActor.assumeIsolated { self?.nextEpisodeID = episodeID?.int32Value }
             }
         )
     }
@@ -101,6 +106,12 @@ final class EpisodePlayerModel {
     func select(_ option: TvMediaOption) { playback?.selectOption(option: option) }
 
     func switchEpisode(_ episodeID: Int32) { playback?.switchEpisode(episodeId: episodeID) }
+
+    func playNextEpisode() {
+        if let nextEpisodeID { switchEpisode(nextEpisodeID) }
+    }
+
+    func restart() { playback?.restart() }
 
     func selectSpeed(_ speed: Float) { playback?.selectSpeed(speed: speed) }
 
@@ -260,7 +271,10 @@ struct EpisodePlayerView: View {
                     skip: model.skip,
                     onTransportBarVisibilityChange: { model.isTransportBarVisible = $0 },
                     selectSource: { picker = .source },
-                    selectEpisode: episodes.isEmpty ? nil : { picker = .episode }
+                    selectEpisode: episodes.isEmpty ? nil : { picker = .episode },
+                    restart: model.restart,
+                    hasNextEpisode: model.nextEpisodeID != nil,
+                    playNextEpisode: model.playNextEpisode
                 )
                 .ignoresSafeArea()
             } else {
@@ -337,11 +351,15 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
     let onTransportBarVisibilityChange: (Bool) -> Void
     let selectSource: () -> Void
     let selectEpisode: (() -> Void)?
+    let restart: () -> Void
+    let hasNextEpisode: Bool
+    let playNextEpisode: () -> Void
 
     @MainActor
     final class Coordinator: NSObject, @preconcurrency AVPlayerViewControllerDelegate {
         var speed: Float = 1
         var speedOptions: [Float] = []
+        var hasNextEpisode = false
         var skipSegment: TvSkipSegment?
         var onTransportBarVisibilityChange: (Bool) -> Void = { _ in }
 
@@ -365,6 +383,7 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
         controller.transportBarCustomMenuItems = menuItems
         context.coordinator.speed = speed
         context.coordinator.speedOptions = speedOptions
+        context.coordinator.hasNextEpisode = hasNextEpisode
         let settings = UIHostingController(rootView: DanmakuSettingsPanel(model: danmakuSettings))
         settings.title = "弹幕"
         settings.preferredContentSize = CGSize(width: 0, height: DanmakuSettingsPanel.height)
@@ -381,9 +400,11 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {
         if controller.player !== player { controller.player = player }
         let coordinator = context.coordinator
-        if coordinator.speed != speed || coordinator.speedOptions != speedOptions {
+        if coordinator.speed != speed || coordinator.speedOptions != speedOptions
+            || coordinator.hasNextEpisode != hasNextEpisode {
             coordinator.speed = speed
             coordinator.speedOptions = speedOptions
+            coordinator.hasNextEpisode = hasNextEpisode
             controller.transportBarCustomMenuItems = menuItems
         }
         coordinator.onTransportBarVisibilityChange = onTransportBarVisibilityChange
@@ -399,10 +420,16 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
 
     private var menuItems: [UIMenuElement] {
         var items: [UIMenuElement] = [
-            UIAction(title: "数据源", image: UIImage(systemName: "antenna.radiowaves.left.and.right")) { _ in
-                selectSource()
-            },
+            UIAction(title: "从头播放", image: UIImage(systemName: "arrow.counterclockwise")) { _ in restart() },
         ]
+        if hasNextEpisode {
+            items.append(UIAction(title: "下一集", image: UIImage(systemName: "forward.end")) { _ in
+                playNextEpisode()
+            })
+        }
+        items.append(UIAction(
+            title: "数据源", image: UIImage(systemName: "antenna.radiowaves.left.and.right")
+        ) { _ in selectSource() })
         if let selectEpisode {
             items.append(UIAction(title: "选集", image: UIImage(systemName: "list.bullet")) { _ in selectEpisode() })
         }
