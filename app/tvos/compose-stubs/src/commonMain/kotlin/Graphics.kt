@@ -23,7 +23,6 @@ value class Color(val value: ULong) {
     companion object {
         val Black = Color(0xFF000000)
         val White = Color(0xFFFFFFFF)
-        val Transparent = Color(0x00000000)
         val Unspecified = Color(0x10UL)
     }
 }
@@ -31,8 +30,6 @@ value class Color(val value: ULong) {
 fun Color(color: Long): Color = Color((color shl 32).toULong())
 
 fun Color(color: Int): Color = Color(color.toULong() shl 32)
-
-fun Color.toArgb(): Int = (value shr 32).toInt()
 
 @Immutable
 data class Shadow(
@@ -45,6 +42,5 @@ value class StrokeJoin internal constructor(@Suppress("unused") private val valu
     companion object {
         val Miter = StrokeJoin(0)
         val Round = StrokeJoin(1)
-        val Bevel = StrokeJoin(2)
     }
 }

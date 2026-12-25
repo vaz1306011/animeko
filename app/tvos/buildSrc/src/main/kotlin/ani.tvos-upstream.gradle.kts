@@ -25,8 +25,6 @@ kotlin {
         freeCompilerArgs.addAll(
             "-Xexpect-actual-classes",
             "-Xdont-warn-on-error-suppression",
-            "-Xannotation-target-all",
-            "-Xannotation-default-target=param-property",
         )
         optIn.addAll(
             "kotlin.ExperimentalStdlibApi",

@@ -15,8 +15,5 @@ import androidx.compose.runtime.Immutable
 
 @Immutable
 data class Locale(private val languageTag: String) {
-    val language: String get() = languageTag.substringBefore('-')
-    val region: String get() = languageTag.substringAfterLast('-', "")
-
     fun toLanguageTag(): String = languageTag
 }

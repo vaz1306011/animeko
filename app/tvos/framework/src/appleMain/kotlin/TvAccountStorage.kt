@@ -30,7 +30,6 @@ import me.him188.ani.utils.io.createDirectories
 import me.him188.ani.utils.io.exists
 import me.him188.ani.utils.io.readText
 import me.him188.ani.utils.io.resolve
-import me.him188.ani.utils.io.writeText
 import org.koin.core.module.Module
 import org.koin.dsl.module
 
@@ -55,15 +54,11 @@ internal class TvAccountStorage(
     private val currentAccountFile = dataDir.resolve("current-account")
 
     /** 当前账号的 ID. 从未选择过账号时为 [GUEST_ACCOUNT_ID]. */
-    var currentAccountId: String
+    val currentAccountId: String
         get() = if (currentAccountFile.exists()) {
             currentAccountFile.readText().trim().takeIf(::isValidId) ?: GUEST_ACCOUNT_ID
         } else {
             GUEST_ACCOUNT_ID
-        }
-        set(value) {
-            require(isValidId(value)) { "Invalid account id: $value" }
-            currentAccountFile.writeText(value)
         }
 
     /** 创建账号的上下文. 数据库会保存到此上下文的 `dataDir`. */
@@ -77,11 +72,11 @@ internal class TvAccountStorage(
         )
     }
 
-    companion object {
+    private companion object {
         const val GUEST_ACCOUNT_ID = "guest"
 
         /** ID 会用作目录名 */
-        private fun isValidId(id: String) = id.isNotEmpty() && id.all { it.isLetterOrDigit() || it == '-' }
+        fun isValidId(id: String) = id.isNotEmpty() && id.all { it.isLetterOrDigit() || it == '-' }
     }
 }
 

@@ -68,11 +68,9 @@ kotlin {
             api(libs.kotlinx.io.core)
             api(libs.kotlinx.serialization.json)
             api(libs.ktor.client.core)
-            implementation(libs.atomicfu)
             implementation(project.dependencies.platform("org.kotlincrypto.hash:bom:0.8.0"))
             implementation("org.kotlincrypto.hash:md")
             implementation("org.kotlincrypto.hash:sha1")
-            implementation("org.kotlincrypto.hash:sha2")
             implementation("org.kotlincrypto.macs:hmac-sha1:0.8.0")
         }
     }

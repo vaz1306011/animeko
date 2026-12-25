@@ -34,6 +34,6 @@ kotlin {
     }
     sourceSets.appleMain {
         // iOS 的 Compose 入口和验证码识别
-        kotlin.exclude("**/kotlin/ios/**", "ios/**")
+        kotlin.exclude("ios/**")
     }
 }

@@ -21,9 +21,6 @@ value class Dp(val value: Float) : Comparable<Dp> {
     operator fun minus(other: Dp): Dp = Dp(value - other.value)
     operator fun div(other: Dp): Float = value / other.value
     operator fun times(other: Float): Dp = Dp(value * other)
-    operator fun times(other: Int): Dp = Dp(value * other)
-    operator fun div(other: Float): Dp = Dp(value / other)
-    operator fun div(other: Int): Dp = Dp(value / other)
     override fun compareTo(other: Dp): Int = value.compareTo(other.value)
     override fun toString(): String = "$value.dp"
 
@@ -39,10 +36,6 @@ val Float.dp: Dp get() = Dp(this)
 @Immutable
 @JvmInline
 value class TextUnit(val value: Float) {
-    operator fun times(other: Float): TextUnit = TextUnit(value * other)
-    operator fun times(other: Int): TextUnit = TextUnit(value * other)
-    operator fun div(other: Float): TextUnit = TextUnit(value / other)
-    operator fun div(other: Int): TextUnit = TextUnit(value / other)
     override fun toString(): String = "$value.sp"
 
     companion object {

@@ -56,14 +56,12 @@ kotlin {
             api(libs.koin.core)
             api(libs.compose.lifecycle.viewmodel)
             api(libs.compose.lifecycle.runtime)
-            api(libs.compose.lifecycle.runtime.compose)
             api(libs.compose.navigation3.runtime)
             implementation(libs.kotlinx.serialization.json.io)
             implementation(libs.ktor.network)
         }
     }
     sourceSets.nativeMain.dependencies {
-        implementation(libs.stately.common)
         implementation(libs.kotlinx.io.okio)
     }
     sourceSets.appleMain {
