@@ -1,0 +1,237 @@
+/*
+ * Copyright (C) 2024-2026 OpenAni and contributors.
+ *
+ * 此源代码的使用受 GNU AFFERO GENERAL PUBLIC LICENSE version 3 许可证的约束, 可以在以下链接找到该许可证.
+ * Use of this source code is governed by the GNU AGPLv3 license, which can be found at the following link.
+ *
+ * https://github.com/open-ani/ani/blob/main/LICENSE
+ */
+
+import AnimekoKit
+import SwiftUI
+
+@MainActor
+@Observable
+final class SubjectDetailsModel {
+    private(set) var details: TvSubjectDetails?
+    var error: TvLoadError?
+
+    @ObservationIgnored
+    private var loader: TvSubjectDetailsLoader?
+
+    func start(application: TvApplication, subjectID: Int32) {
+        guard loader == nil else { return }
+        error = nil
+        loader = TvSubjectDetailsLoader(
+            application: application,
+            subjectId: subjectID,
+            onUpdate: { [weak self] details in
+                MainActor.assumeIsolated {
+                    self?.details = details
+                    self?.error = nil
+                }
+            },
+            onError: { [weak self] error in
+                MainActor.assumeIsolated { self?.error = error }
+            }
+        )
+    }
+
+    func close() {
+        loader?.close()
+        loader = nil
+    }
+
+    func retry() {
+        error = nil
+        loader?.retry()
+    }
+
+    func setCollectionType(_ type: TvCollectionType) {
+        loader?.setCollectionType(type: type)
+    }
+}
+
+struct SubjectDetailsView: View {
+    let application: TvApplication
+    let route: SubjectRoute
+    let isLoggedIn: Bool
+
+    @State private var model = SubjectDetailsModel()
+    @State private var playing: EpisodeRoute?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 56) {
+                header
+                if let details = model.details {
+                    EpisodeRow(details: details, play: play)
+                }
+            }
+            .padding(.vertical, 40)
+        }
+        .scrollClipDisabled()
+        .background { backdrop }
+        .fullScreenCover(item: $playing) { route in
+            EpisodePlayerView(application: application, route: route, episodes: model.details?.episodes ?? [])
+        }
+        .onAppear { model.start(application: application, subjectID: route.id) }
+        .onDisappear { model.close() }
+        .alert(
+            model.error?.message ?? "",
+            isPresented: Binding(
+                // 没有详情时直接显示在页面中
+                get: { model.error != nil && model.details != nil },
+                set: { if !$0 { model.error = nil } }
+            )
+        ) {
+            Button("好") {}
+        }
+    }
+
+    private var header: some View {
+        HStack(alignment: .top, spacing: 60) {
+            RemoteImage(url: model.details?.subject.imageUrl ?? route.imageURL)
+                .frame(width: 380, height: 540)
+                .clipShape(.rect(cornerRadius: 20))
+            VStack(alignment: .leading, spacing: 24) {
+                Text(model.details?.subject.name ?? route.name).font(.title2).bold()
+                if let details = model.details {
+                    Text(subtitle(details)).font(.callout).foregroundStyle(.secondary)
+                    Text(details.tags.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
+                    actions(details)
+                    Text(details.summary).font(.callout).lineLimit(8)
+                } else {
+                    LoadStatusView(isLoading: true, error: model.error, retry: model.retry)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func actions(_ details: TvSubjectDetails) -> some View {
+        HStack(spacing: 32) {
+            if let episode = details.episodes.first(where: { $0.id == details.nextEpisodeId }) {
+                Button { play(episode) } label: {
+                    Label(
+                        "\(episode.progress > 0 ? "继续观看" : "播放") 第 \(episode.sort) 话",
+                        systemImage: "play.fill"
+                    )
+                }
+            }
+            if isLoggedIn {
+                Menu {
+                    Picker("收藏", selection: Binding(
+                        get: { details.collectionType },
+                        set: { model.setCollectionType($0) }
+                    )) {
+                        ForEach(TvCollectionType.selectable, id: \.self) { type in
+                            Text(type.label).tag(type)
+                        }
+                    }
+                } label: {
+                    Label(
+                        details.collectionType == .notCollected ? "收藏" : details.collectionType.label,
+                        systemImage: details.collectionType == .notCollected ? "star" : "star.fill"
+                    )
+                }
+            }
+        }
+        .focusSection()
+    }
+
+    @ViewBuilder
+    private var backdrop: some View {
+        if let url = model.details?.backdropUrl {
+            RemoteImage(url: url)
+                .overlay(.background.opacity(0.75))
+                .ignoresSafeArea()
+        }
+    }
+
+    private func play(_ episode: TvEpisode) {
+        playing = EpisodeRoute(subjectID: route.id, episodeID: episode.id)
+    }
+
+    private func subtitle(_ details: TvSubjectDetails) -> String {
+        [
+            details.originalName == details.subject.name ? "" : details.originalName,
+            details.airDate,
+            details.score.isEmpty ? "" : "评分 \(details.score)",
+        ].filter { !$0.isEmpty }.joined(separator: "  ·  ")
+    }
+}
+
+private extension TvCollectionType {
+    static let selectable: [TvCollectionType] = [.wish, .doing, .done, .onHold, .dropped, .notCollected]
+
+    var label: String {
+        switch self {
+        case .wish: "想看"
+        case .doing: "在看"
+        case .done: "看过"
+        case .onHold: "搁置"
+        case .dropped: "抛弃"
+        default: "未收藏"
+        }
+    }
+}
+
+/// 横向的剧集列表, 首次显示时滚动到继续观看的一集.
+private struct EpisodeRow: View {
+    let details: TvSubjectDetails
+    let play: (TvEpisode) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 32) {
+            Text("选集").font(.title3).bold()
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal) {
+                    LazyHStack(alignment: .top, spacing: 48) {
+                        ForEach(details.episodes, id: \.id) { episode in
+                            EpisodeCard(episode: episode, fallbackImageURL: details.backdropUrl) { play(episode) }
+                        }
+                    }
+                }
+                .scrollClipDisabled()
+                .onAppear { proxy.scrollTo(details.nextEpisodeId, anchor: .leading) }
+            }
+        }
+        .focusSection()
+    }
+}
+
+private struct EpisodeCard: View {
+    private static let width: CGFloat = 400
+
+    let episode: TvEpisode
+    let fallbackImageURL: String?
+    let action: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Button(action: action) {
+                RemoteImage(url: episode.imageUrl ?? fallbackImageURL ?? "")
+                    .frame(width: Self.width, height: Self.width * 9 / 16)
+                    .overlay(alignment: .topTrailing) {
+                        if episode.isWatched {
+                            Image(systemName: "checkmark.circle.fill").padding(16).shadow(radius: 4)
+                        }
+                    }
+                    .overlay(alignment: .bottom) {
+                        if episode.progress > 0 { ProgressBar(progress: episode.progress) }
+                    }
+                    .clipped()
+                    .accessibilityLabel("第 \(episode.sort) 话")
+            }
+            .buttonStyle(.card)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("第 \(episode.sort) 话\(episode.isUpcoming ? "（未播出）" : "")")
+                Text(episode.name).foregroundStyle(.secondary).lineLimit(1)
+            }
+            .font(.caption)
+            .frame(width: Self.width, alignment: .leading)
+        }
+        .opacity(episode.isUpcoming ? 0.5 : 1)
+    }
+}

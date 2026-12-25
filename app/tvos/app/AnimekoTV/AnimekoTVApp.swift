@@ -16,7 +16,7 @@ struct AnimekoTVApp: App {
 
     var body: some Scene {
         WindowGroup {
-            PlayerView(application: application)
+            RootView(application: application)
         }
     }
 }

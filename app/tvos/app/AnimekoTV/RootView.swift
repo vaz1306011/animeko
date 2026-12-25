@@ -1,0 +1,92 @@
+/*
+ * Copyright (C) 2024-2026 OpenAni and contributors.
+ *
+ * 此源代码的使用受 GNU AFFERO GENERAL PUBLIC LICENSE version 3 许可证的约束, 可以在以下链接找到该许可证.
+ * Use of this source code is governed by the GNU AGPLv3 license, which can be found at the following link.
+ *
+ * https://github.com/open-ani/ani/blob/main/LICENSE
+ */
+
+import AnimekoKit
+import SwiftUI
+
+/// 首页, 搜索和账号.
+///
+/// 启动参数 `-subjectID <id>` 会直接打开条目详情, 同时有 `-episodeID <id>` 时直接播放.
+struct RootView: View {
+    let application: TvApplication
+
+    @State private var home: HomeModel
+    @State private var account: AccountModel
+    @State private var path: [SubjectRoute] = []
+    @State private var launchEpisode: EpisodeRoute?
+    @Environment(\.scenePhase) private var scenePhase
+
+    init(application: TvApplication) {
+        self.application = application
+        _home = State(initialValue: HomeModel(application: application))
+        _account = State(initialValue: AccountModel(application: application))
+    }
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            TabView {
+                HomeView(model: home, isLoggedIn: account.user != nil)
+                    .tabItem { Label("首页", systemImage: "house") }
+                SearchView(application: application)
+                    .tabItem { Label("搜索", systemImage: "magnifyingglass") }
+                AccountView(application: application, model: account)
+                    .tabItem { Label("我的", systemImage: "person.crop.circle") }
+            }
+            .navigationDestination(for: SubjectRoute.self) { route in
+                SubjectDetailsView(application: application, route: route, isLoggedIn: account.user != nil)
+            }
+        }
+        .fullScreenCover(item: $launchEpisode) { route in
+            EpisodePlayerView(application: application, route: route, episodes: [])
+        }
+        .task {
+            home.start()
+            account.start()
+            openLaunchArguments()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { application.syncPlayHistory() }
+        }
+    }
+
+    private func openLaunchArguments() {
+        let subjectID = Int32(clamping: UserDefaults.standard.integer(forKey: "subjectID"))
+        let episodeID = Int32(clamping: UserDefaults.standard.integer(forKey: "episodeID"))
+        guard subjectID != 0 else { return }
+        if episodeID != 0 {
+            launchEpisode = EpisodeRoute(subjectID: subjectID, episodeID: episodeID)
+        } else {
+            path = [SubjectRoute(id: subjectID, name: "", imageURL: "")]
+        }
+    }
+}
+
+struct SubjectRoute: Hashable {
+    let id: Int32
+    /// 详情加载完成前显示
+    let name: String
+    let imageURL: String
+
+    init(id: Int32, name: String, imageURL: String) {
+        self.id = id
+        self.name = name
+        self.imageURL = imageURL
+    }
+
+    init(_ subject: TvSubject) {
+        self.init(id: subject.id, name: subject.name, imageURL: subject.imageUrl)
+    }
+}
+
+struct EpisodeRoute: Hashable, Identifiable {
+    let subjectID: Int32
+    let episodeID: Int32
+
+    var id: Int32 { episodeID }
+}

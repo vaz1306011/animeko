@@ -18,10 +18,8 @@ import kotlinx.coroutines.launch
 import org.openani.mediamp.MediaStatus
 import org.openani.mediamp.MediampPlayer
 import org.openani.mediamp.PlaybackEvent
-import org.openani.mediamp.PlaybackException
 import org.openani.mediamp.avkit.AVKitMediampPlayer
 import org.openani.mediamp.errorOrNull
-import org.openani.mediamp.playUri
 import platform.AVFoundation.AVPlayer
 
 enum class TvPlaybackStatus {
@@ -92,17 +90,6 @@ class TvPlayer(
                         is PlaybackEvent.SeekCompleted -> "SeekCompleted(${event.positionMillis})"
                     },
                 )
-            }
-        }
-    }
-
-    /** 加载并播放 [uri], 替换当前媒体. 加载失败时状态变为 [TvPlaybackStatus.ERROR]. */
-    fun open(uri: String) {
-        scope.launch {
-            try {
-                player.playUri(uri)
-            } catch (_: PlaybackException) {
-                // 错误已经体现在 player.state 中
             }
         }
     }

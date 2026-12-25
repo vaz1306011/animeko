@@ -1,0 +1,338 @@
+/*
+ * Copyright (C) 2024-2026 OpenAni and contributors.
+ *
+ * 此源代码的使用受 GNU AFFERO GENERAL PUBLIC LICENSE version 3 许可证的约束, 可以在以下链接找到该许可证.
+ * Use of this source code is governed by the GNU AGPLv3 license, which can be found at the following link.
+ *
+ * https://github.com/open-ani/ani/blob/main/LICENSE
+ */
+
+import AnimekoKit
+import AVKit
+import SwiftUI
+import os
+
+private let logger = Logger(subsystem: "org.openani.animeko.tvos", category: "player")
+
+@MainActor
+@Observable
+final class EpisodePlayerModel {
+    private(set) var state: TvEpisodePlaybackState?
+
+    @ObservationIgnored
+    private var application: TvApplication?
+    @ObservationIgnored
+    private var route: EpisodeRoute?
+    @ObservationIgnored
+    private var player: TvPlayer?
+    @ObservationIgnored
+    private var playback: TvEpisodePlayback?
+    @ObservationIgnored
+    private var danmakuLoader: TvDanmakuLoader?
+    @ObservationIgnored
+    private var danmakuEpisodeID: Int32?
+    @ObservationIgnored
+    private var status = TvPlaybackStatus.idle
+    @ObservationIgnored
+    let danmakuView = DanmakuHostView()
+
+    var avPlayer: AVPlayer? { player?.avPlayer }
+
+    func start(application: TvApplication, route: EpisodeRoute) {
+        guard playback == nil else { return }
+        self.application = application
+        self.route = route
+        state = nil
+        let player = TvPlayer(
+            onSnapshot: { [weak self] snapshot in
+                MainActor.assumeIsolated { self?.update(snapshot) }
+            },
+            onEvent: { event in
+                logger.notice("event: \(event, privacy: .public)")
+            }
+        )
+        self.player = player
+        playback = TvEpisodePlayback(
+            application: application, player: player, subjectId: route.subjectID, episodeId: route.episodeID
+        ) { [weak self] state in
+            MainActor.assumeIsolated { self?.update(state) }
+        }
+    }
+
+    /// 保存进度并停止播放.
+    func close() {
+        danmakuLoader?.close()
+        danmakuLoader = nil
+        danmakuEpisodeID = nil
+        // 播放器由 TvEpisodePlayback 关闭
+        playback?.close()
+        playback = nil
+        player = nil
+    }
+
+    func select(_ option: TvMediaOption) { playback?.selectOption(option: option) }
+
+    func switchEpisode(_ episodeID: Int32) { playback?.switchEpisode(episodeId: episodeID) }
+
+    func retry() {
+        if state?.videoState == .noMedia, state?.totalSourceCount == 0, let application, let route {
+            // 数据源订阅可能已经下载完, 需要新的查询会话
+            close()
+            start(application: application, route: route)
+        } else {
+            playback?.retry()
+        }
+    }
+
+    private func update(_ state: TvEpisodePlaybackState) {
+        if self.state?.videoState != state.videoState {
+            logger.notice("""
+            episode \(state.episodeId): \(state.videoState.name, privacy: .public), \
+            source \(state.selectedOption?.sourceName ?? "-", privacy: .public)
+            """)
+        }
+        self.state = state
+        if danmakuEpisodeID != state.episodeId {
+            danmakuEpisodeID = state.episodeId
+            loadDanmaku(episodeID: state.episodeId)
+        }
+        updateMetadata(state)
+    }
+
+    private func update(_ snapshot: TvPlaybackSnapshot) {
+        guard status != snapshot.status else { return }
+        status = snapshot.status
+        danmakuView.isPlaying = status == .playing
+        logger.notice("status: \(snapshot.status.name, privacy: .public) at \(snapshot.positionMillis) ms")
+        if let error = snapshot.errorMessage {
+            logger.error("player error: \(error, privacy: .public)")
+        }
+        // 换集和换源会创建新的 AVPlayerItem
+        if let state { updateMetadata(state) }
+    }
+
+    /// 系统播放界面显示的标题
+    private func updateMetadata(_ state: TvEpisodePlaybackState) {
+        guard let item = avPlayer?.currentItem, item.externalMetadata.isEmpty, !state.subjectName.isEmpty else { return }
+        func metadata(_ identifier: AVMetadataIdentifier, _ value: String) -> AVMetadataItem {
+            let item = AVMutableMetadataItem()
+            item.identifier = identifier
+            item.value = value as NSString
+            item.extendedLanguageTag = "und"
+            return item
+        }
+        item.externalMetadata = [
+            metadata(.commonIdentifierTitle, state.subjectName),
+            metadata(.iTunesMetadataTrackSubTitle, state.episodeTitle),
+        ]
+    }
+
+    private func loadDanmaku(episodeID: Int32) {
+        guard let application, let route, let player else { return }
+        danmakuLoader?.close()
+        danmakuView.repopulate([], playTimeMillis: 0)
+        danmakuLoader = TvDanmakuLoader(
+            application: application,
+            player: player,
+            subjectId: route.subjectID,
+            episodeId: episodeID,
+            onConfig: { [danmakuView] config in
+                MainActor.assumeIsolated { danmakuView.apply(config) }
+            },
+            onCount: { count in
+                logger.notice("danmaku count: \(count.intValue)")
+            },
+            onAdd: { [danmakuView] danmaku in
+                MainActor.assumeIsolated { danmakuView.add(danmaku) }
+            },
+            onRepopulate: { [danmakuView] list, playTimeMillis in
+                MainActor.assumeIsolated {
+                    danmakuView.repopulate(list, playTimeMillis: playTimeMillis.int64Value)
+                }
+            }
+        )
+    }
+}
+
+private extension TvEpisodePlaybackState {
+    var selectedOption: TvMediaOption? { options.first { $0.id == selectedOptionId } }
+
+    var episodeTitle: String {
+        episodeSort.isEmpty ? "" : "第 \(episodeSort) 话  \(episodeName)"
+    }
+}
+
+/// 播放剧集. 视频就绪前显示加载进度, 就绪后使用系统播放界面.
+struct EpisodePlayerView: View {
+    let application: TvApplication
+    let route: EpisodeRoute
+    /// 可以在播放时切换的剧集
+    let episodes: [TvEpisode]
+
+    private enum Picker: Identifiable {
+        case source, episode
+        var id: Self { self }
+    }
+
+    @State private var model = EpisodePlayerModel()
+    @State private var picker: Picker?
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            if model.state?.videoState == .loaded, let player = model.avPlayer {
+                SystemPlayerView(
+                    player: player,
+                    danmakuView: model.danmakuView,
+                    selectSource: { picker = .source },
+                    selectEpisode: episodes.isEmpty ? nil : { picker = .episode }
+                )
+                .ignoresSafeArea()
+            } else {
+                loadingView
+            }
+        }
+        .sheet(item: $picker) { picker in
+            switch picker {
+            case .source: SourcePickerView(state: model.state, select: model.select)
+            case .episode:
+                EpisodePickerView(
+                    episodes: episodes, currentID: model.state?.episodeId, select: model.switchEpisode
+                )
+            }
+        }
+        .onAppear { model.start(application: application, route: route) }
+        .onDisappear { model.close() }
+    }
+
+    private var loadingView: some View {
+        VStack(spacing: 32) {
+            if let state = model.state {
+                Text(state.subjectName).font(.title2).bold()
+                Text(state.episodeTitle).foregroundStyle(.secondary)
+            }
+            if !isFailed { ProgressView() }
+            Text(message)
+            HStack(spacing: 40) {
+                if isFailed { Button("重试", action: model.retry) }
+                if model.state?.options.isEmpty == false {
+                    Button("选择数据源") { picker = .source }
+                }
+            }
+        }
+        .foregroundStyle(.white)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // 没有按钮时也需要焦点, 否则遥控器的返回键会退出 App
+        .focusable(!isFailed && model.state?.options.isEmpty != false)
+    }
+
+    private var isFailed: Bool {
+        switch model.state?.videoState {
+        case .noMedia, .failed, .episodeError: true
+        default: false
+        }
+    }
+
+    private var message: String {
+        guard let state = model.state else { return "正在加载" }
+        let source = state.selectedOption?.sourceName ?? ""
+        return switch state.videoState {
+        case .searching: "正在查询数据源 \(state.completedSourceCount)/\(state.totalSourceCount)"
+        case .noMedia: "没有找到可以播放的资源"
+        case .resolving: "正在连接 \(source)"
+        case .failed: "\(source) 无法播放，正在尝试其他数据源"
+        case .episodeError: "剧集信息加载失败"
+        default: "正在加载"
+        }
+    }
+}
+
+/// 系统播放界面, 弹幕位于画面之上, 播放控件之下.
+private struct SystemPlayerView: UIViewControllerRepresentable {
+    let player: AVPlayer
+    let danmakuView: DanmakuHostView
+    let selectSource: () -> Void
+    let selectEpisode: (() -> Void)?
+
+    func makeUIViewController(context: Context) -> AVPlayerViewController {
+        let controller = AVPlayerViewController()
+        controller.player = player
+        var items = [
+            UIAction(title: "数据源", image: UIImage(systemName: "antenna.radiowaves.left.and.right")) { _ in
+                selectSource()
+            },
+        ]
+        if let selectEpisode {
+            items.append(UIAction(title: "选集", image: UIImage(systemName: "list.bullet")) { _ in selectEpisode() })
+        }
+        controller.transportBarCustomMenuItems = items
+        if let overlay = controller.contentOverlayView {
+            danmakuView.frame = overlay.bounds
+            danmakuView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            overlay.addSubview(danmakuView)
+        }
+        return controller
+    }
+
+    func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {
+        if controller.player !== player { controller.player = player }
+    }
+}
+
+private struct SourcePickerView: View {
+    let state: TvEpisodePlaybackState?
+    let select: (TvMediaOption) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List(state?.options ?? [], id: \.id) { option in
+                Button {
+                    select(option)
+                    dismiss()
+                } label: {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(option.sourceName)
+                            Text([option.alliance, option.resolution, option.title]
+                                .filter { !$0.isEmpty }.joined(separator: " · "))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                        if option.id == state?.selectedOptionId { Image(systemName: "checkmark") }
+                    }
+                }
+            }
+            .navigationTitle("数据源")
+        }
+    }
+}
+
+private struct EpisodePickerView: View {
+    let episodes: [TvEpisode]
+    let currentID: Int32?
+    let select: (Int32) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List(episodes, id: \.id) { episode in
+                Button {
+                    if episode.id != currentID { select(episode.id) }
+                    dismiss()
+                } label: {
+                    HStack {
+                        Text("第 \(episode.sort) 话  \(episode.name)").lineLimit(1)
+                        Spacer()
+                        if episode.id == currentID { Image(systemName: "checkmark") }
+                    }
+                }
+            }
+            .navigationTitle("选集")
+        }
+    }
+}

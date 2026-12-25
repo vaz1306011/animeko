@@ -1,0 +1,128 @@
+/*
+ * Copyright (C) 2024-2026 OpenAni and contributors.
+ *
+ * 此源代码的使用受 GNU AFFERO GENERAL PUBLIC LICENSE version 3 许可证的约束, 可以在以下链接找到该许可证.
+ * Use of this source code is governed by the GNU AGPLv3 license, which can be found at the following link.
+ *
+ * https://github.com/open-ani/ani/blob/main/LICENSE
+ */
+
+import AnimekoKit
+import SwiftUI
+
+extension TvLoadError {
+    var message: String {
+        switch self {
+        case .network: "网络连接失败，请检查网络"
+        case .serviceUnavailable: "服务器暂时不可用，请稍后再试"
+        case .rateLimited: "请求过于频繁，请稍后再试"
+        case .requiresLogin: "需要登录"
+        default: "加载失败"
+        }
+    }
+}
+
+/// 加载网络图片, 加载前和失败时显示占位背景.
+struct RemoteImage: View {
+    let url: String
+
+    var body: some View {
+        AsyncImage(url: URL(string: url)) { phase in
+            if let image = phase.image {
+                image.resizable().scaledToFill()
+            } else {
+                Rectangle().fill(.quaternary)
+            }
+        }
+    }
+}
+
+struct ProgressBar: View {
+    let progress: Float
+
+    var body: some View {
+        GeometryReader { geometry in
+            ZStack(alignment: .leading) {
+                Rectangle().fill(.black.opacity(0.5))
+                Rectangle().fill(.white).frame(width: geometry.size.width * CGFloat(progress))
+            }
+        }
+        .frame(height: 8)
+    }
+}
+
+/// 条目封面和名称, 选择后打开详情.
+struct SubjectCard: View {
+    static let width: CGFloat = 250
+
+    let subject: TvSubject
+    var caption: String?
+    var progress: Float = 0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            NavigationLink(value: SubjectRoute(subject)) {
+                RemoteImage(url: subject.imageUrl)
+                    .frame(width: Self.width, height: Self.width * 1.42)
+                    .overlay(alignment: .bottom) {
+                        if progress > 0 { ProgressBar(progress: progress) }
+                    }
+                    .clipped()
+                    .accessibilityLabel(subject.name)
+            }
+            .buttonStyle(.card)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(subject.name).lineLimit(1)
+                if let caption {
+                    Text(caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            .font(.caption)
+            .frame(width: Self.width, alignment: .leading)
+        }
+    }
+}
+
+/// 自动加载下一页的条目网格.
+struct SubjectGrid: View {
+    let page: TvSubjectPage?
+    let loadMore: () -> Void
+    let retry: () -> Void
+
+    private let columns = [GridItem(.adaptive(minimum: SubjectCard.width), spacing: 48, alignment: .top)]
+
+    var body: some View {
+        let items = page?.items ?? []
+        VStack(spacing: 40) {
+            LazyVGrid(columns: columns, spacing: 48) {
+                ForEach(items, id: \.id) { subject in
+                    SubjectCard(subject: subject)
+                        .onAppear {
+                            if subject.id == items.last?.id { loadMore() }
+                        }
+                }
+            }
+            LoadStatusView(isLoading: page?.isLoading ?? true, error: page?.error, retry: retry)
+        }
+        .focusSection()
+    }
+}
+
+struct LoadStatusView: View {
+    let isLoading: Bool
+    let error: TvLoadError?
+    let retry: () -> Void
+
+    var body: some View {
+        if let error {
+            VStack(spacing: 24) {
+                Text(error.message)
+                Button("重试", action: retry)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(40)
+        } else if isLoading {
+            ProgressView().frame(maxWidth: .infinity).padding(40)
+        }
+    }
+}

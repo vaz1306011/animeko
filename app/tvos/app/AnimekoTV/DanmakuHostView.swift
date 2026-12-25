@@ -8,7 +8,6 @@
  */
 
 import AnimekoKit
-import SwiftUI
 import UIKit
 
 /// 绘制弹幕的图层. 放置规则与上游 Compose 版的 DanmakuHost 相同:
@@ -286,13 +285,4 @@ private extension UIFont.Weight {
         default: self = .black
         }
     }
-}
-
-/// 在 SwiftUI 中显示由外部持有的 `DanmakuHostView`.
-struct DanmakuHost: UIViewRepresentable {
-    let view: DanmakuHostView
-
-    func makeUIView(context: Context) -> DanmakuHostView { view }
-
-    func updateUIView(_ uiView: DanmakuHostView, context: Context) {}
 }
