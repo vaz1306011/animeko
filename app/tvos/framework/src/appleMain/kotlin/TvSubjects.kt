@@ -238,6 +238,8 @@ class TvSubjectDetails(
     val episodes: List<TvEpisode>,
     /** 继续观看的剧集. 没有可以播放的剧集时为 -1 */
     val nextEpisodeId: Int,
+    /** 已看到最新一集或已看完, 播放 [nextEpisodeId] 只是重看时的状态, 例如 `周六更新`. 其他情况为 `null` */
+    val caughtUpText: String?,
     /** 正在从服务器重新加载, 完成前其他属性仍为本机缓存的数据 */
     val isRefreshing: Boolean,
 )
@@ -396,46 +398,54 @@ private fun RelatedSubjectInfo.toTvRelatedSubject() = TvRelatedSubject(
 private fun SubjectCollectionInfo.toTvSubjectDetails(
     histories: Map<Int, EpisodeHistory>,
     isRefreshing: Boolean,
-) = TvSubjectDetails(
-    subject = subjectInfo.toTvSubject(),
-    originalName = subjectInfo.name,
-    summary = subjectInfo.summary,
-    backdropUrl = subjectInfo.tmdbArt?.primaryBackdrop?.large,
-    airDate = subjectInfo.airDate.takeIf { it != PackedDate.Invalid }?.toString().orEmpty(),
-    score = subjectInfo.ratingInfo.score.takeIf { subjectInfo.ratingInfo.scoreFloat > 0f }.orEmpty(),
-    tags = subjectInfo.tags.sortedByDescending { it.count }.take(6).map { it.name },
-    collectionType = TvCollectionType.from(collectionType),
-    episodes = episodes.map { episode ->
-        TvEpisode(
-            id = episode.episodeId,
-            sort = episode.episodeInfo.sort.toString(),
-            name = episode.episodeInfo.displayName,
-            imageUrl = episode.episodeInfo.imageMedium,
-            isWatched = episode.collectionType == UnifiedCollectionType.DONE,
-            isUpcoming = episode.episodeInfo.isKnownOnAir(recurrence),
-            progress = histories[episode.episodeId]?.playProgress ?: 0f,
-        )
-    },
-    nextEpisodeId = findNextEpisodeId(histories) ?: -1,
-    isRefreshing = isRefreshing,
-)
-
-/** 最近播放的一集没有看完时继续看它, 看完了则看下一集. 没有播放记录时根据收藏进度决定. */
-private fun SubjectCollectionInfo.findNextEpisodeId(histories: Map<Int, EpisodeHistory>): Int? {
-    fun canPlay(episodeId: Int) = episodes.any {
-        it.episodeId == episodeId && !it.episodeInfo.isKnownOnAir(recurrence)
-    }
-
-    val latest = histories.values.maxByOrNull { it.updatedAtMillis }
-    if (latest != null) {
-        val isWatched = episodes.any {
-            it.episodeId == latest.episodeId && it.collectionType == UnifiedCollectionType.DONE
-        }
-        val isFinished = latest.isFinished || (isWatched && (latest.playProgress ?: 0f) >= 0.9f)
-        if (!isFinished) return latest.episodeId
-        episodes.findNeighborEpisode(latest.episodeId, offset = 1)
-            ?.episodeId?.takeIf(::canPlay)?.let { return it }
-    }
-    return progressInfo.nextEpisodeIdToPlay?.takeIf(::canPlay)
-        ?: episodes.firstOrNull { canPlay(it.episodeId) }?.episodeId
+): TvSubjectDetails {
+    val resumeEpisodeId = findResumeEpisodeId(histories)
+    val nextEpisodeId = resumeEpisodeId ?: findNextEpisodeIdByCollection()
+    return TvSubjectDetails(
+        subject = subjectInfo.toTvSubject(),
+        originalName = subjectInfo.name,
+        summary = subjectInfo.summary,
+        backdropUrl = subjectInfo.tmdbArt?.primaryBackdrop?.large,
+        airDate = subjectInfo.airDate.takeIf { it != PackedDate.Invalid }?.toString().orEmpty(),
+        score = subjectInfo.ratingInfo.score.takeIf { subjectInfo.ratingInfo.scoreFloat > 0f }.orEmpty(),
+        tags = subjectInfo.tags.sortedByDescending { it.count }.take(6).map { it.name },
+        collectionType = TvCollectionType.from(collectionType),
+        episodes = episodes.map { episode ->
+            TvEpisode(
+                id = episode.episodeId,
+                sort = episode.episodeInfo.sort.toString(),
+                name = episode.episodeInfo.displayName,
+                imageUrl = episode.episodeInfo.imageMedium,
+                isWatched = episode.collectionType == UnifiedCollectionType.DONE,
+                isUpcoming = episode.episodeInfo.isKnownOnAir(recurrence),
+                progress = histories[episode.episodeId]?.playProgress ?: 0f,
+            )
+        },
+        nextEpisodeId = nextEpisodeId ?: -1,
+        caughtUpText = progressInfo.continueWatchingStatus
+            .takeIf { it is ContinueWatchingStatus.Watched || it == ContinueWatchingStatus.Done }
+            ?.takeIf { resumeEpisodeId == null && nextEpisodeId == progressInfo.nextEpisodeIdToPlay }
+            ?.toProgressText(),
+        isRefreshing = isRefreshing,
+    )
 }
+
+private fun SubjectCollectionInfo.canPlay(episodeId: Int): Boolean = episodes.any {
+    it.episodeId == episodeId && !it.episodeInfo.isKnownOnAir(recurrence)
+}
+
+/** 最近播放的一集没有看完时继续看它, 看完了则看下一集. 没有播放记录或下一集还不能播放时为 `null`. */
+private fun SubjectCollectionInfo.findResumeEpisodeId(histories: Map<Int, EpisodeHistory>): Int? {
+    val latest = histories.values.maxByOrNull { it.updatedAtMillis } ?: return null
+    val isWatched = episodes.any {
+        it.episodeId == latest.episodeId && it.collectionType == UnifiedCollectionType.DONE
+    }
+    val isFinished = latest.isFinished || (isWatched && (latest.playProgress ?: 0f) >= 0.9f)
+    if (!isFinished) return latest.episodeId
+    return episodes.findNeighborEpisode(latest.episodeId, offset = 1)?.episodeId?.takeIf { canPlay(it) }
+}
+
+/** 根据收藏进度决定要播放的剧集. */
+private fun SubjectCollectionInfo.findNextEpisodeIdByCollection(): Int? =
+    progressInfo.nextEpisodeIdToPlay?.takeIf { canPlay(it) }
+        ?: episodes.firstOrNull { canPlay(it.episodeId) }?.episodeId

@@ -152,7 +152,8 @@ struct SubjectDetailsView: View {
             if let episode = details.episodes.first(where: { $0.id == details.nextEpisodeId }) {
                 Button { play(episode) } label: {
                     Label(
-                        "\(episode.progress > 0 ? "继续观看" : "播放") 第 \(episode.sort) 话",
+                        details.caughtUpText
+                            ?? "\(episode.progress > 0 ? "继续观看" : "播放") 第 \(episode.sort) 话",
                         systemImage: "play.fill"
                     )
                 }
