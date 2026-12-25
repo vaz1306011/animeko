@@ -449,28 +449,31 @@ private fun SubjectCollectionInfo.isFinished(history: EpisodeHistory): Boolean {
     return isWatched && history.positionMillis >= min((duration * 0.9f).toLong(), duration - 100_000)
 }
 
-/** 详情页和 Top Shelf 要播放的剧集. 没有可以播放的剧集时为 `null`. */
-private fun SubjectCollectionInfo.findNextEpisodeId(histories: Map<Int, EpisodeHistory>): Int? =
-    findResumeEpisodeId(histories) ?: findNextEpisodeIdByCollection()
-
 /**
- * 条目要播放的剧集, 与详情页的播放按钮相同.
+ * 在 Top Shelf 继续观看条目时要播放的剧集, 有剧集可以继续看时与详情页的播放按钮相同.
  *
- * @param latest 条目最近播放的一集. 没有更新的剧集可以播放时返回它
+ * 条目已标记看过或抛弃, 全部看完, 或者正在等待更新时为 `null`.
+ *
+ * @param latest 条目最近播放的一集
  */
-internal fun SubjectCollectionInfo.findNextPlayHistory(
+internal fun SubjectCollectionInfo.findContinueWatching(
     latest: TvPlayHistory,
     histories: Map<Int, EpisodeHistory>,
-): TvPlayHistory {
-    val nextEpisodeId = findNextEpisodeId(histories)
-    val next = episodes.find { it.episodeId == nextEpisodeId }
-    if (next == null || next.episodeId == latest.episodeId) return latest
+): TvPlayHistory? {
+    if (collectionType.isDoneOrDropped()) return null
+    val nextEpisodeId = findResumeEpisodeId(histories)
+        ?: findNextEpisodeIdByCollection()
+            .takeIf { progressInfo.continueWatchingStatus is ContinueWatchingStatus.Continue }
+        ?: return null
+    val history = histories[nextEpisodeId]?.takeIf { !isFinished(it) }
+    if (nextEpisodeId == latest.episodeId) return latest.takeIf { history != null }
+    val next = episodes.find { it.episodeId == nextEpisodeId } ?: return null
     return TvPlayHistory(
         subject = latest.subject,
         episodeId = next.episodeId,
         episodeSort = next.episodeInfo.sort.toString(),
         episodeName = next.episodeInfo.displayName,
-        progress = histories[next.episodeId]?.takeIf { !isFinished(it) }?.playProgress ?: 0f,
+        progress = history?.playProgress ?: 0f,
     )
 }
 
