@@ -70,6 +70,21 @@ final class EpisodePlayerModel {
     let danmakuSettings = DanmakuSettingsModel()
 
     var avPlayer: AVPlayer? { player?.avPlayer }
+    private var hasVideo = false
+    /// 播放器已经有视频, 但可能还没有画面
+    ///
+    /// 换集时等到 `state` 更新才变为 `false`. 如果在处理「下一集」按钮的途中移除系统播放界面, 「简介」面板会留在屏幕上
+    var isVideoOpen: Bool { hasVideo || state?.videoState == .loaded }
+    /// 系统播放界面已经准备好第一帧画面. 播放器在此之前就可能进入播放状态
+    var isReadyForDisplay = false {
+        didSet {
+            guard isReadyForDisplay != oldValue else { return }
+            logger.notice("ready for display: \(self.isReadyForDisplay)")
+            danmakuView.isReadyForDisplay = isReadyForDisplay
+        }
+    }
+    /// 为 `false` 时显示加载界面
+    var isVideoVisible: Bool { isReadyForDisplay && state?.videoState == .loaded }
 
     func start(application: TvApplication, route: EpisodeRoute) {
         guard playback == nil else { return }
@@ -226,6 +241,7 @@ final class EpisodePlayerModel {
     private func update(_ snapshot: TvPlaybackSnapshot) {
         guard status != snapshot.status else { return }
         status = snapshot.status
+        hasVideo = status != .idle
         danmakuView.isPlaying = status == .playing
         // 加载新视频时先隐藏弹幕, 画面开始播放后由 DanmakuHostView 显示
         if status == .opening { danmakuView.isHidden = true }
@@ -349,7 +365,7 @@ private extension TvEpisodePlaybackState {
     }
 }
 
-/// 播放剧集. 视频就绪前显示加载进度, 就绪后使用系统播放界面.
+/// 播放剧集. 画面出现前显示加载进度, 之后使用系统播放界面.
 struct EpisodePlayerView: View {
     let application: TvApplication
     let route: EpisodeRoute
@@ -368,9 +384,12 @@ struct EpisodePlayerView: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            if model.state?.videoState == .loaded, let player = model.avPlayer {
+            // 打开视频时就创建, 使画面尽早准备好
+            if model.isVideoOpen, let player = model.avPlayer {
                 SystemPlayerView(
                     player: player,
+                    isVisible: model.isVideoVisible,
+                    onReadyForDisplayChange: { model.isReadyForDisplay = $0 },
                     danmakuView: model.danmakuView,
                     danmakuSettings: model.danmakuSettings,
                     danmakuCount: { model.danmakuCount },
@@ -388,8 +407,9 @@ struct EpisodePlayerView: View {
                     playNextEpisode: model.playNextEpisode
                 )
                 .ignoresSafeArea()
-            } else {
-                loadingView
+            }
+            if !model.isVideoVisible {
+                loadingView.background { Color.black.ignoresSafeArea() }
             }
         }
         .sheet(item: $picker) { picker in
@@ -478,6 +498,8 @@ struct EpisodePlayerView: View {
 /// 系统播放界面, 弹幕位于画面之上, 播放控件之下.
 private struct SystemPlayerView: UIViewControllerRepresentable {
     let player: AVPlayer
+    let isVisible: Bool
+    let onReadyForDisplayChange: (Bool) -> Void
     let danmakuView: DanmakuHostView
     let danmakuSettings: DanmakuSettingsModel
     let danmakuCount: () -> Int32?
@@ -496,11 +518,13 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
 
     @MainActor
     final class Coordinator: NSObject, @preconcurrency AVPlayerViewControllerDelegate {
+        var readyObservation: NSKeyValueObservation?
         var speed: Float = 1
         var speedOptions: [Float] = []
         var hasNextEpisode = false
         var skipSegment: TvSkipSegment?
         var onTransportBarVisibilityChange: (Bool) -> Void = { _ in }
+        var onReadyForDisplayChange: (Bool) -> Void = { _ in }
 
         func playerViewController(
             _ playerViewController: AVPlayerViewController,
@@ -533,10 +557,24 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
             overlay.addSubview(danmakuView)
         }
         controller.delegate = context.coordinator
+        context.coordinator.onReadyForDisplayChange = onReadyForDisplayChange
+        context.coordinator.readyObservation = controller.observe(\.isReadyForDisplay, options: .new) { controller, _ in
+            // 可能在更新界面时通知, 此时不能修改界面的状态
+            let isReady = controller.isReadyForDisplay
+            DispatchQueue.main.async { onReadyForDisplayChange(isReady) }
+        }
         return controller
     }
 
+    static func dismantleUIViewController(_ controller: AVPlayerViewController, coordinator: Coordinator) {
+        coordinator.readyObservation = nil
+        let onReadyForDisplayChange = coordinator.onReadyForDisplayChange
+        DispatchQueue.main.async { onReadyForDisplayChange(false) }
+    }
+
     func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {
+        // 被加载界面遮住时不能获得焦点
+        controller.view.isUserInteractionEnabled = isVisible
         if controller.player !== player { controller.player = player }
         let coordinator = context.coordinator
         if coordinator.speed != speed || coordinator.speedOptions != speedOptions {
