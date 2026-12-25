@@ -85,8 +85,7 @@ class TvPlayHistory(
 /** 探索, 追番和搜索的条目列表. 各方法返回的 [TvSubjectPager] 由调用方关闭. */
 class TvSubjectCatalog(private val application: TvApplication) {
     private val koin = application.koin
-    private val nsfwMode: Flow<NsfwMode> =
-        koin.get<SettingsRepository>().uiSettings.flow.map { it.searchSettings.nsfwMode }.distinctUntilChanged()
+    private val nsfwMode: Flow<NsfwMode> = koin.get<SettingsRepository>().nsfwModeFlow
 
     /** Bangumi 热度排行 */
     fun trending(onUpdate: (TvSubjectPage) -> Unit): TvSubjectPager =
@@ -132,6 +131,9 @@ class TvSubjectCatalog(private val application: TvApplication) {
     /** 界面没有模糊封面的功能, 因此只在用户选择直接显示时才列出 NSFW 条目. */
     private fun SubjectInfo.isVisible(mode: NsfwMode) = !nsfw || mode == NsfwMode.DISPLAY
 }
+
+internal val SettingsRepository.nsfwModeFlow: Flow<NsfwMode>
+    get() = uiSettings.flow.map { it.searchSettings.nsfwMode }.distinctUntilChanged()
 
 /** 观察各收藏状态的条目数量. 需要登录. 不再使用时必须 [close]. 回调在主线程执行. */
 class TvCollectionCountsObserver(

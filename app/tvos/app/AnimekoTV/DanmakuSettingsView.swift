@@ -69,7 +69,7 @@ struct DanmakuSettingsView: View {
     var body: some View {
         if let state = model.state {
             SettingsColumns {
-                DanmakuPreviewColumn(title: "弹幕", message: "播放时向下轻扫，也可以在「弹幕」中调整", state: state)
+                DanmakuPreviewColumn(title: "弹幕", message: "播放时向下轻扫，可以在「弹幕」中调整常用项目", state: state)
             } content: {
                 toggle(.enabled, state)
                 Section("样式") {
@@ -172,46 +172,30 @@ private struct DanmakuPreviewColumn: View {
     }
 }
 
-private enum DanmakuPanelRow: Hashable {
-    case match
-    case option(TvDanmakuOption)
-    case property(TvDanmakuProperty)
-}
-
 /// 播放界面的信息面板中的弹幕设置, 调整时可以看到画面上的弹幕.
+///
+/// 只包含常用的项目, 并且能在一屏内显示. 其他项目在设置页中.
 struct DanmakuSettingsPanel: View {
     let model: DanmakuSettingsModel
     /// 加载到的弹幕数量
     let count: () -> Int32?
     let match: () -> Void
 
-    @FocusState private var focused: DanmakuPanelRow?
-
     var body: some View {
         if let state = model.state {
-            ScrollViewReader { proxy in
-                scrollView(state)
-                    // 面板位于屏幕底部, 焦点移到未完全显示的一行时, 系统会滚动到末尾, 使这一行离开画面.
-                    // 因此禁用系统的滚动, 由这里滚动到焦点所在的一行.
-                    .scrollDisabled(true)
-                    .onChange(of: focused) { _, row in
-                        guard let row else { return }
-                        withAnimation { proxy.scrollTo(row, anchor: .center) }
-                    }
-            }
-        }
-    }
-
-    private func scrollView(_ state: TvDanmakuSettingsState) -> some View {
-        ScrollView {
             HStack(alignment: .top, spacing: 48) {
-                column(state, properties: [.fontSize, .opacity, .displayArea, .speed], options: [])
-                column(state, properties: [.density, .strokeWidth, .fontWeight], options: [.enabled])
-                VStack(spacing: 16) {
+                column {
+                    DanmakuOptionRow(option: .enabled, state: state, model: model)
                     matchButton
-                    column(state, properties: [], options: [.floating, .top, .bottom, .color])
                 }
-                .focusSection()
+                column {
+                    DanmakuPropertyRow(property: .fontSize, state: state, model: model)
+                    DanmakuPropertyRow(property: .opacity, state: state, model: model)
+                }
+                column {
+                    DanmakuPropertyRow(property: .displayArea, state: state, model: model)
+                    DanmakuPropertyRow(property: .speed, state: state, model: model)
+                }
             }
             .font(.callout)
             .padding(.horizontal, 40)
@@ -228,26 +212,12 @@ struct DanmakuSettingsPanel: View {
             }
             .padding(.vertical, 8)
         }
-        .focused($focused, equals: .match)
-        .id(DanmakuPanelRow.match)
     }
 
-    private func column(
-        _ state: TvDanmakuSettingsState, properties: [TvDanmakuProperty], options: [TvDanmakuOption]
-    ) -> some View {
-        VStack(spacing: 16) {
-            ForEach(options, id: \.self) { option in
-                DanmakuOptionRow(option: option, state: state, model: model)
-                    .focused($focused, equals: .option(option))
-                    .id(DanmakuPanelRow.option(option))
-            }
-            ForEach(properties, id: \.self) { property in
-                DanmakuPropertyRow(property: property, state: state, model: model, focused: $focused)
-                    .id(DanmakuPanelRow.property(property))
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .focusSection()
+    private func column(@ViewBuilder content: () -> some View) -> some View {
+        VStack(spacing: 16, content: content)
+            .frame(maxWidth: .infinity)
+            .focusSection()
     }
 }
 
@@ -301,7 +271,6 @@ private struct DanmakuPropertyRow: View {
     let property: TvDanmakuProperty
     let state: TvDanmakuSettingsState
     let model: DanmakuSettingsModel
-    let focused: FocusState<DanmakuPanelRow?>.Binding
 
     var body: some View {
         HStack(spacing: 16) {
@@ -320,7 +289,6 @@ private struct DanmakuPropertyRow: View {
         Button { model.adjust(property, increase: increase) } label: {
             Image(systemName: image).frame(width: 24, height: 40)
         }
-        .focused(focused, equals: .property(property))
         .accessibilityLabel("\(label)\(property.title)")
     }
 }

@@ -15,6 +15,7 @@ import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.client.statement.request
 import io.ktor.http.HttpHeaders
+import io.ktor.http.URLDecodeException
 import io.ktor.http.decodeURLPart
 import io.ktor.http.isSuccess
 import kotlinx.coroutines.CancellationException
@@ -162,18 +163,26 @@ internal fun extractCandidateUrls(page: String): Sequence<String> = sequence {
 
 /**
  * 解码苹果 CMS 播放器配置中的地址. `encrypt` 为 1 时是 URL 编码, 为 2 时是 Base64 后的 URL 编码.
- * 站点自定义的编码返回 `null`.
+ * 站点自定义的编码和无效的内容返回 `null`.
  */
 private fun decodePlayerUrl(url: String, encrypt: String?): String? = try {
     when (encrypt) {
         null, "0" -> url
-        "1" -> url.decodeURLPart()
-        "2" -> Base64.withPadding(Base64.PaddingOption.PRESENT_OPTIONAL).decode(url).decodeToString().decodeURLPart()
+        "1" -> url.decodeJsEscape()
+        "2" -> Base64.withPadding(Base64.PaddingOption.PRESENT_OPTIONAL).decode(url).decodeToString().decodeJsEscape()
         else -> null
     }
 } catch (_: IllegalArgumentException) {
     null
+} catch (_: URLDecodeException) {
+    null
 }
+
+private val jsEscapeRegex = Regex("""%u([0-9a-fA-F]{4})""")
+
+/** URL 解码, 也支持 JavaScript 的 `escape()` 为非 ASCII 字符生成的 `%uXXXX`. */
+private fun String.decodeJsEscape(): String =
+    replace(jsEscapeRegex) { it.groupValues[1].toInt(16).toChar().toString() }.decodeURLPart()
 
 private val unicodeEscapeRegex = Regex("""\\u([0-9a-fA-F]{4})""")
 

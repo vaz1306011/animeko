@@ -17,12 +17,15 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import me.him188.ani.app.data.models.preference.NsfwMode
 import me.him188.ani.app.data.repository.player.EpisodePlayHistoryRepository
 import me.him188.ani.app.data.repository.subject.SubjectCollectionRepository
+import me.him188.ani.app.data.repository.user.SettingsRepository
 import me.him188.ani.utils.coroutines.childScope
 import me.him188.ani.utils.logging.logger
 import me.him188.ani.utils.logging.warn
@@ -36,6 +39,8 @@ class TvTopShelfItem(
 
 /**
  * 观察主屏幕 Top Shelf 显示的内容: 最近播放的条目. 不再使用时必须 [close]. 回调在主线程执行.
+ *
+ * 与 App 内的列表相同, 只在用户选择直接显示时才包含 NSFW 条目.
  */
 class TvTopShelfObserver(
     application: TvApplication,
@@ -45,35 +50,47 @@ class TvTopShelfObserver(
     private val scope: CoroutineScope = application.scope.childScope()
 
     // 只包含成功取得的, 失败的在下次更新时重试
-    private val backdropUrls = mutableMapOf<Int, String?>()
+    private val subjects = mutableMapOf<Int, Subject>()
+
+    private class Subject(val backdropUrl: String?, val isNsfw: Boolean)
 
     init {
         scope.launch(Dispatchers.Main) {
-            koin.get<EpisodePlayHistoryRepository>().flow
-                .map { it.toRecentHistories(MAX_COUNT) }
-                .collectLatest { histories ->
-                    val items = coroutineScope {
-                        histories.map { async { TvTopShelfItem(it, getBackdropUrl(it.subject.id)) } }.awaitAll()
-                    }
-                    onUpdate(items)
+            combine(
+                koin.get<EpisodePlayHistoryRepository>().flow.map { it.toRecentHistories(MAX_COUNT) },
+                koin.get<SettingsRepository>().nsfwModeFlow,
+                ::Pair,
+            ).collectLatest { (histories, nsfwMode) ->
+                val items = coroutineScope {
+                    histories.map { history ->
+                        async {
+                            val subject = getSubject(history.subject.id)
+                            // 无法确认是否为 NSFW 时也不显示
+                            val isVisible = nsfwMode == NsfwMode.DISPLAY || subject?.isNsfw == false
+                            if (isVisible) TvTopShelfItem(history, subject?.backdropUrl) else null
+                        }
+                    }.awaitAll().filterNotNull()
                 }
+                onUpdate(items)
+            }
         }
     }
 
     fun close() = scope.cancel()
 
-    private suspend fun getBackdropUrl(subjectId: Int): String? {
-        if (subjectId in backdropUrls) return backdropUrls[subjectId]
+    /** @return 加载失败时为 `null` */
+    private suspend fun getSubject(subjectId: Int): Subject? {
+        subjects[subjectId]?.let { return it }
         return try {
             withTimeoutOrNull(10.seconds) {
-                koin.get<SubjectCollectionRepository>().subjectCollectionFlow(subjectId).first()
-                    .subjectInfo.tmdbArt?.primaryBackdrop?.large
-                    .also { backdropUrls[subjectId] = it }
+                koin.get<SubjectCollectionRepository>().subjectCollectionFlow(subjectId).first().subjectInfo
+                    .let { Subject(it.tmdbArt?.primaryBackdrop?.large, it.nsfw) }
+                    .also { subjects[subjectId] = it }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            logger.warn(e) { "Failed to load backdrop of subject $subjectId" }
+            logger.warn(e) { "Failed to load subject $subjectId" }
             null
         }
     }
