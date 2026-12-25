@@ -166,21 +166,19 @@ class TvCollectionCounts internal constructor(private val counts: SubjectCollect
 internal fun List<EpisodeHistory>.toRecentHistories(maxCount: Int): List<TvPlayHistory> =
     sortedByDescending { it.updatedAtMillis }
         .distinctBy { it.subjectId }
-        .mapNotNull { history ->
-            val subjectId = history.subjectId ?: return@mapNotNull null
-            TvPlayHistory(
-                subject = TvSubject(
-                    subjectId,
-                    history.subjectName.orEmpty(),
-                    history.subjectImageUrl.orEmpty(),
-                ),
-                episodeId = history.episodeId,
-                episodeSort = history.episodeSort?.formatEpisodeSort().orEmpty(),
-                episodeName = history.episodeName.orEmpty(),
-                progress = history.playProgress ?: 0f,
-            )
-        }
+        .mapNotNull { it.toTvPlayHistory() }
         .take(maxCount)
+
+/** @return 不知道所属的条目时为 `null` */
+internal fun EpisodeHistory.toTvPlayHistory(): TvPlayHistory? {
+    return TvPlayHistory(
+        subject = TvSubject(subjectId ?: return null, subjectName.orEmpty(), subjectImageUrl.orEmpty()),
+        episodeId = episodeId,
+        episodeSort = episodeSort?.formatEpisodeSort().orEmpty(),
+        episodeName = episodeName.orEmpty(),
+        progress = playProgress ?: 0f,
+    )
+}
 
 private fun Float.formatEpisodeSort(): String =
     if (this == toInt().toFloat()) toInt().toString().padStart(2, '0') else toString()

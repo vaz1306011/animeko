@@ -26,6 +26,7 @@ struct RootView: View {
     @State private var collection: CollectionModel
     @State private var exploration: ExplorationModel
     @State private var account: AccountModel
+    @State private var history: PlaybackHistoryModel
     @State private var path = NavigationPath()
     @State private var topShelf: TopShelfPublisher
     @Environment(\.scenePhase) private var scenePhase
@@ -39,6 +40,7 @@ struct RootView: View {
         _exploration = State(initialValue: ExplorationModel(application: application))
         _topShelf = State(initialValue: TopShelfPublisher(application: application))
         _account = State(initialValue: AccountModel(application: application))
+        _history = State(initialValue: PlaybackHistoryModel(application: application))
     }
 
     var body: some View {
@@ -56,13 +58,14 @@ struct RootView: View {
                 CollectionView(model: collection, isLoggedIn: account.user != nil)
                     .tabItem { Label("追番", systemImage: "star") }
                     .tag(AppTab.collection)
-                AccountView(application: application, app: app, model: account)
+                AccountView(application: application, app: app, model: account, history: history) { path.append($0) }
                     .tabItem { Label("我的", systemImage: "person.crop.circle") }
                     .tag(AppTab.account)
             }
             // 加载时页面中可能没有可以获得焦点的内容, 因此由整个 TabView 处理, 焦点在标签栏时也有效.
             // 搜索页的系统键盘用播放键切换键盘, 因此由搜索结果自己处理.
-            .onPlayPauseCommand(perform: tab == .search ? nil : refresh)
+            // 从播放记录播放时由播放界面处理.
+            .onPlayPauseCommand(perform: tab == .search || history.playing != nil ? nil : refresh)
             .navigationDestination(for: SubjectRoute.self) { route in
                 SubjectDetailsView(application: application, route: route, isLoggedIn: account.user != nil)
                     .id(route)
@@ -88,7 +91,8 @@ struct RootView: View {
         case .exploration: exploration.refresh()
         case .schedule: schedule.refresh()
         case .collection: collection.refresh()
-        case .search, .account: break
+        case .account: history.refresh()
+        case .search: break
         }
     }
 
