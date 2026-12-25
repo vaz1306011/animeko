@@ -39,6 +39,9 @@ final class DanmakuHostView: UIView {
     private var topTracks: [Item?] = []
     private var bottomTracks: [Item?] = []
 
+    /// 在设置和尺寸就绪之前收到的弹幕, 轨道建立后再放置
+    private var pending: [(danmaku: TvDanmaku, placeTime: TimeInterval)] = []
+
     private var trackLayoutSize = CGSize.zero
 
     private var clock: TimeInterval = 0
@@ -112,6 +115,7 @@ final class DanmakuHostView: UIView {
 
     private func updateTracks() {
         guard let config, bounds.width > 0 else { return }
+        let pending = pending
         clear()
         font = .systemFont(ofSize: CGFloat(config.fontSize) * unit, weight: UIFont.Weight(cssWeight: config.fontWeight))
         let baseSize = NSAttributedString(string: "哈哈哈哈", attributes: [.font: font]).size()
@@ -121,9 +125,11 @@ final class DanmakuHostView: UIView {
         floatingTracks = Array(repeating: [], count: config.enableFloating ? count : 0)
         topTracks = Array(repeating: nil, count: config.enableTop ? count : 0)
         bottomTracks = Array(repeating: nil, count: config.enableBottom ? count : 0)
+        for (danmaku, placeTime) in pending { place(danmaku, at: placeTime) }
     }
 
     private func clear() {
+        pending = []
         layer.sublayers?.forEach { $0.removeFromSuperlayer() }
         for index in floatingTracks.indices { floatingTracks[index] = [] }
         for index in topTracks.indices { topTracks[index] = nil }
@@ -131,7 +137,10 @@ final class DanmakuHostView: UIView {
     }
 
     private func place(_ danmaku: TvDanmaku, at placeTime: TimeInterval) {
-        guard let config, bounds.width > 0 else { return }
+        guard let config, bounds.width > 0 else {
+            pending.append((danmaku, placeTime))
+            return
+        }
         switch danmaku.location {
         case .top: placeFixed(danmaku, config: config, at: placeTime, tracks: &topTracks, fromBottom: false)
         case .bottom: placeFixed(danmaku, config: config, at: placeTime, tracks: &bottomTracks, fromBottom: true)
