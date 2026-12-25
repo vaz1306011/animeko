@@ -15,6 +15,7 @@ import SwiftUI
 final class SubjectDetailsModel {
     private(set) var details: TvSubjectDetails?
     var error: TvLoadError?
+    private(set) var isRefreshing = false
 
     @ObservationIgnored
     private var loader: TvSubjectDetailsLoader?
@@ -28,11 +29,15 @@ final class SubjectDetailsModel {
             onUpdate: { [weak self] details in
                 MainActor.assumeIsolated {
                     self?.details = details
+                    self?.isRefreshing = details.isRefreshing
                     self?.error = nil
                 }
             },
             onError: { [weak self] error in
-                MainActor.assumeIsolated { self?.error = error }
+                MainActor.assumeIsolated {
+                    self?.error = error
+                    self?.isRefreshing = false
+                }
             }
         )
     }
@@ -45,6 +50,14 @@ final class SubjectDetailsModel {
     func retry() {
         error = nil
         loader?.retry()
+    }
+
+    /// 从服务器重新加载, 完成前保留之前的内容.
+    func refresh() {
+        guard let loader, !isRefreshing else { return }
+        error = nil
+        isRefreshing = details != nil
+        loader.refresh()
     }
 
     func setCollectionType(_ type: TvCollectionType) {
@@ -76,6 +89,10 @@ struct SubjectDetailsView: View {
         }
         .scrollClipDisabled()
         .background { backdrop }
+        // 失败时由下面的 alert 提示
+        .refreshStatus(isRefreshing: model.isRefreshing, error: nil)
+        // 播放时, 播放键由播放界面处理
+        .onPlayPauseCommand(perform: playing == nil ? { model.refresh() } : nil)
         .fullScreenCover(item: $playing) { route in
             EpisodePlayerView(application: application, route: route, episodes: model.details?.episodes ?? [])
         }

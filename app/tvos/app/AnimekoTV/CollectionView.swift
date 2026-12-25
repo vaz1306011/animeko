@@ -31,6 +31,19 @@ final class CollectionModel {
     func start() {
         guard pager == nil else { return }
         select(type)
+        observeCounts()
+    }
+
+    /// 重新加载当前分类和各分类的数量, 完成前保留之前的内容. 没有登录时不做任何事.
+    func refresh() {
+        guard let pager, page?.isRefreshing != true else { return }
+        pager.refresh()
+        observeCounts()
+    }
+
+    /// 数量只在开始观察时从服务器加载, 因此刷新时需要重新创建.
+    private func observeCounts() {
+        countsObserver?.close()
         countsObserver = TvCollectionCountsObserver(application: application) { [weak self] counts in
             MainActor.assumeIsolated { self?.counts = counts }
         }
@@ -77,6 +90,7 @@ struct CollectionView: View {
                 .padding(.vertical, 40)
             }
             .scrollClipDisabled()
+            .refreshStatus(isRefreshing: model.page?.isRefreshingItems == true, error: model.page?.error)
             .onAppear { model.start() }
         } else {
             Text("在「我的」登录后可以查看追番")

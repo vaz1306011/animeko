@@ -20,6 +20,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flatMapLatest
@@ -35,6 +36,7 @@ import me.him188.ani.app.data.models.subject.SubjectCollectionInfo
 import me.him188.ani.app.data.models.subject.SubjectInfo
 import me.him188.ani.app.data.models.subject.subjectInfo
 import me.him188.ani.app.data.network.TrendsRepository
+import me.him188.ani.app.data.persistent.database.AniDatabase
 import me.him188.ani.app.data.repository.episode.EpisodeCollectionRepository
 import me.him188.ani.app.data.repository.episode.setEpisodeWatched
 import me.him188.ani.app.data.repository.player.EpisodePlayHistoryRepository
@@ -232,6 +234,8 @@ class TvSubjectDetails(
     val episodes: List<TvEpisode>,
     /** 继续观看的剧集. 没有可以播放的剧集时为 -1 */
     val nextEpisodeId: Int,
+    /** 正在从服务器重新加载, 完成前其他属性仍为本机缓存的数据 */
+    val isRefreshing: Boolean,
 )
 
 /**
@@ -248,6 +252,7 @@ class TvSubjectDetailsLoader(
     private val koin = application.koin
     private val collections = koin.get<SubjectCollectionRepository>()
     private val histories = koin.get<EpisodePlayHistoryRepository>()
+    private val subjectDao = koin.get<AniDatabase>().subjectCollection()
     private val scope: CoroutineScope = application.scope.childScope() + Dispatchers.Main
     private var loadJob: Job? = null
 
@@ -257,10 +262,20 @@ class TvSubjectDetailsLoader(
         retry()
     }
 
-    fun retry() {
+    fun retry() = load(invalidateCache = false)
+
+    /** 从服务器重新加载条目, 剧集和其他设备的观看进度. */
+    fun refresh() {
+        koin.get<PlaybackHistorySyncer>().requestSync()
+        load(invalidateCache = true)
+    }
+
+    private fun load(invalidateCache: Boolean) {
         loadJob?.cancel()
         loadJob = scope.launch {
             try {
+                // 缓存过期后, observeDetails 会从服务器重新加载. 上游只能使所有条目一起过期.
+                if (invalidateCache) collections.invalidateAllCaches()
                 observeDetails().collect { onUpdate(it) }
             } catch (e: CancellationException) {
                 throw e
@@ -312,10 +327,17 @@ class TvSubjectDetailsLoader(
     @OptIn(ExperimentalCoroutinesApi::class)
     private fun observeDetails(): Flow<TvSubjectDetails> =
         collections.subjectCollectionFlow(subjectId).flatMapLatest { info ->
-            histories.flowByEpisodeIds(info.episodes.map { it.episodeId }).map { histories ->
-                info.toTvSubjectDetails(histories.associateBy { it.episodeId })
+            combine(
+                histories.flowByEpisodeIds(info.episodes.map { it.episodeId }),
+                isCacheInvalidated(),
+            ) { histories, isRefreshing ->
+                info.toTvSubjectDetails(histories.associateBy { it.episodeId }, isRefreshing)
             }
         }
+
+    /** 缓存失效时 `lastFetched` 为 0, 从服务器加载后为加载的时间. */
+    private fun isCacheInvalidated(): Flow<Boolean> =
+        subjectDao.findById(subjectId).map { it?.lastFetched == 0L }.distinctUntilChanged()
 
     private companion object {
         private val logger = logger<TvSubjectDetailsLoader>()
@@ -324,7 +346,10 @@ class TvSubjectDetailsLoader(
 
 private fun SubjectInfo.toTvSubject() = TvSubject(subjectId, displayName, imageLarge)
 
-private fun SubjectCollectionInfo.toTvSubjectDetails(histories: Map<Int, EpisodeHistory>) = TvSubjectDetails(
+private fun SubjectCollectionInfo.toTvSubjectDetails(
+    histories: Map<Int, EpisodeHistory>,
+    isRefreshing: Boolean,
+) = TvSubjectDetails(
     subject = subjectInfo.toTvSubject(),
     originalName = subjectInfo.name,
     summary = subjectInfo.summary,
@@ -345,6 +370,7 @@ private fun SubjectCollectionInfo.toTvSubjectDetails(histories: Map<Int, Episode
         )
     },
     nextEpisodeId = findNextEpisodeId(histories) ?: -1,
+    isRefreshing = isRefreshing,
 )
 
 /** 最近播放的一集没有看完时继续看它, 看完了则看下一集. 没有播放记录时根据收藏进度决定. */

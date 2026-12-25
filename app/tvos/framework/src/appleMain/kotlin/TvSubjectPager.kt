@@ -46,6 +46,8 @@ class TvSubjectPage(
     /** 目前已经加载的全部条目 */
     val items: List<TvSubject>,
     val isLoading: Boolean,
+    /** 正在从第一页重新加载, 完成前 [items] 仍为之前的条目 */
+    val isRefreshing: Boolean,
     val error: TvLoadError?,
 )
 
@@ -65,6 +67,8 @@ class TvSubjectPager internal constructor(
         override suspend fun presentPagingDataEvent(event: PagingDataEvent<TvSubject>) = notifyUpdate()
     }
 
+    private var items: List<TvSubject> = emptyList()
+
     init {
         scope.launch { pages.collectLatest { presenter.collectFrom(it) } }
         scope.launch { presenter.loadStateFlow.filterNotNull().collect { notifyUpdate() } }
@@ -83,15 +87,23 @@ class TvSubjectPager internal constructor(
 
     private fun notifyUpdate() {
         val states = presenter.loadStateFlow.value
+        val isRefreshing = states?.isRefreshing() == true
+        // 服务器翻页时排序可能变化, 同一条目会出现两次
+        val loadedItems = presenter.snapshot().items.distinctBy { it.id }
+        // 收藏刷新时会先清空数据库再写入, 期间保留之前的条目, 避免界面失去焦点
+        if (loadedItems.isNotEmpty() || !isRefreshing) items = loadedItems
         onUpdate(
             TvSubjectPage(
-                // 服务器翻页时排序可能变化, 同一条目会出现两次
-                items = presenter.snapshot().items.distinctBy { it.id },
-                isLoading = states == null || states.refresh is LoadState.Loading || states.append is LoadState.Loading,
+                items = items,
+                isLoading = states == null || isRefreshing || states.append is LoadState.Loading,
+                isRefreshing = isRefreshing,
                 error = states?.firstError()?.let(TvLoadError::from),
             ),
         )
     }
+
+    private fun CombinedLoadStates.isRefreshing(): Boolean =
+        source.refresh is LoadState.Loading || mediator?.refresh is LoadState.Loading
 
     private fun CombinedLoadStates.firstError(): Throwable? =
         (refresh as? LoadState.Error)?.error ?: (append as? LoadState.Error)?.error

@@ -15,6 +15,7 @@ import SwiftUI
 final class ScheduleModel {
     private(set) var days: [TvScheduleDay] = []
     private(set) var error: TvLoadError?
+    private(set) var isRefreshing = false
 
     @ObservationIgnored
     private let application: TvApplication
@@ -33,10 +34,19 @@ final class ScheduleModel {
                 MainActor.assumeIsolated {
                     if let days { self?.days = days }
                     self?.error = error
+                    self?.isRefreshing = false
                 }
             }
         }
         loader?.load()
+    }
+
+    /// 重新加载, 完成前保留之前的内容.
+    func refresh() {
+        guard let loader, !isRefreshing else { return }
+        error = nil
+        isRefreshing = !days.isEmpty
+        loader.refresh()
     }
 }
 
@@ -63,6 +73,7 @@ struct ScheduleView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .refreshStatus(isRefreshing: model.isRefreshing, error: model.error)
         .onAppear { model.load() }
     }
 }
