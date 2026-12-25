@@ -27,6 +27,14 @@
 - 没有缓存和 BT：与 Android TV 版相同，使用 `enableMediaCache = false` 的装配。
 - 没有 FFmpeg。
 
+## 多账号的数据
+
+每个账号（包括游客）的登录状态、数据库、观看记录和选源偏好分别保存在 `accounts/<ID>/`，播放器设定、数据源等由整台电视共用。启动时直接使用 `current-account` 中的账号，没有时为游客。目录结构和分类见 `TvAccountStorage`。
+
+目前没有账号界面，也不能在运行中切换：账号只在启动时读取一次。
+
+上游增加保存用户数据的 DataStore 时，需要在 `accountModule` 中增加绑定，否则它会由所有账号共用。
+
 ## 弹弹play 配置
 
 `local.properties` 中的 `ani.dandanplay.app.id` 和 `ani.dandanplay.app.secret` 会写入 tvOS 版。未配置时，只能使用 Animeko 服务器提供的弹幕。

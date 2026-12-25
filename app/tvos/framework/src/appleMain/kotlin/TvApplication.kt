@@ -12,6 +12,7 @@ package me.him188.ani.tvos
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.io.files.SystemFileSystem
+import me.him188.ani.app.data.persistent.dataStores
 import me.him188.ani.app.data.repository.user.SettingsRepository
 import me.him188.ani.app.domain.media.cache.storage.MediaSaveDirProvider
 import me.him188.ani.app.domain.media.fetch.MediaSourceManager
@@ -26,7 +27,6 @@ import me.him188.ani.app.domain.mediasource.web.captcha.UnsupportedCaptchaBrowse
 import me.him188.ani.app.domain.mediasource.web.captcha.UnsupportedImageCaptchaRecognizer
 import me.him188.ani.app.platform.GrantedPermissionManager
 import me.him188.ani.app.platform.IosContext
-import me.him188.ani.app.platform.IosContextFiles
 import me.him188.ani.app.platform.PermissionManager
 import me.him188.ani.app.platform.createAppRootCoroutineScope
 import me.him188.ani.app.platform.getCommonKoinModule
@@ -48,25 +48,30 @@ class TvApplication internal constructor(
 )
 
 /**
- * 启动数据库, 设置, 网络和登录等服务. 必须在使用其他服务前调用一次.
+ * 使用上次的账号启动数据库, 设置, 网络和登录等服务. 必须在使用其他服务前调用一次.
  *
  * tvOS 不允许 App 写入 Application Support, 只能写入 Caches, 因此所有数据都保存在 Caches 中.
  * 系统空间不足时可能会在 App 未运行时清除这些数据, 包括登录状态.
  */
 fun startTvApplication(): TvApplication {
     val scope = createAppRootCoroutineScope()
-    val context = IosContext(
-        IosContextFiles(
-            cacheDir = SystemCacheDir.resolve("cache").apply { createDirectories() },
-            dataDir = SystemCacheDir.resolve("data").apply { createDirectories() },
-        ),
+    val storage = TvAccountStorage(
+        cacheDir = SystemCacheDir.resolve("cache").apply { createDirectories() },
+        dataDir = SystemCacheDir.resolve("data").apply { createDirectories() },
     )
-    IosLoggingConfigurator.configure(context.files.logsDir.path, SystemFileSystem)
+    val deviceContext = storage.deviceContext
+    IosLoggingConfigurator.configure(deviceContext.files.logsDir.path, SystemFileSystem)
+
+    val accountContext = storage.createAccountContext(storage.currentAccountId)
+    // Context.dataStores 是进程内唯一的实例, 由首次访问的 Context 决定位置. 先访问一次, 使它保存在共用目录.
+    val sharedStores = deviceContext.dataStores
+    check(accountContext.dataStores === sharedStores) { "Context.dataStores must be shared by all accounts" }
 
     val koin = startKoin {
-        modules(getCommonKoinModule({ context }, scope, enableMediaCache = false))
-        modules(getTvosModules(context))
-    }.startCommonKoinModule(context, scope).koin
+        modules(getCommonKoinModule({ accountContext }, scope, enableMediaCache = false))
+        modules(getTvosModules(deviceContext))
+        modules(accountModule(accountContext))
+    }.startCommonKoinModule(accountContext, scope).koin
 
     scope.launch {
         // 没有 BT 引擎, 自动选源必须优先在线源
