@@ -15,7 +15,7 @@
 | `:compose-stubs` | 业务逻辑引用到的 Compose UI 类型（颜色、尺寸、图标等）的同名替身 |
 | `:app-data` | 数据库、设置、登录、选源、弹幕加载等业务逻辑 |
 | `:application` | Koin 装配、服务器选择和启动任务 |
-| `:framework` | 供 Xcode 使用的 `AnimekoKit.framework`：App 启动入口和播放器 |
+| `:framework` | 供 Xcode 使用的 `AnimekoKit.framework`：App 启动入口、播放器和弹幕加载 |
 | `app/` | SwiftUI App 与 Xcode 工程 |
 
 尚未包含播放测试视频以外的界面。
@@ -45,13 +45,24 @@
 
 用 Xcode 打开 `app/AnimekoTV.xcodeproj`，选择 Apple TV 模拟器后运行。构建时会通过 `app/build-framework.sh` 自动编译 Kotlin framework。
 
-App 启动后播放 Apple 的公开 HLS 测试流，并在左上角显示 mediamp 回调的状态、进度和事件。添加启动参数 `-videoURL <url>` 可以播放其他视频。状态变化也会写入系统日志：
+App 启动后播放 Apple 的公开 HLS 测试流，并在左上角显示 mediamp 回调的状态、进度和事件。画面上会显示一个演示剧集的弹幕。启动参数：
+
+- `-videoURL <url>`：播放其他视频，此时默认不加载弹幕。
+- `-subjectID <id> -episodeID <id>`：加载指定剧集的弹幕，ID 与 Bangumi 相同。
+
+状态变化也会写入系统日志：
 
 ```shell
 xcrun simctl spawn booted log stream --predicate 'subsystem == "org.openani.animeko.tvos"'
 ```
 
 遥控器的播放和暂停由系统播放界面直接作用于 `AVPlayer`，mediamp 通过 KVO 得知变化。升级 mediamp 或 Kotlin 后，用遥控器暂停并确认状态变为 `PAUSED`，即可检查 KVO observer 是否正常。
+
+## 弹幕
+
+加载、匹配、过滤和时间轴使用上游的 `EpisodeDanmakuLoader`。上游的绘制（`danmaku/ui`）依赖 Compose，因此由 `DanmakuHostView` 用 Core Animation 绘制，放置规则与上游相同。弹幕设置以 960dp 宽的屏幕为基准换算。
+
+简繁转换需要的 sokkuri 词典没有打包进 App，因此目前总是显示原文。
 
 ## 合并上游更新
 

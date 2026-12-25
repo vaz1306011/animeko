@@ -16,6 +16,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import org.openani.mediamp.MediaStatus
+import org.openani.mediamp.MediampPlayer
 import org.openani.mediamp.PlaybackEvent
 import org.openani.mediamp.PlaybackException
 import org.openani.mediamp.avkit.AVKitMediampPlayer
@@ -51,6 +52,8 @@ class TvPlayer(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     val avPlayer: AVPlayer get() = player.impl
+
+    internal val mediampPlayer: MediampPlayer get() = player
 
     init {
         scope.launch {
