@@ -24,14 +24,6 @@ final class EpisodePlayerModel {
     private(set) var speedOptions: [Float] = []
     /// 没有可以播放的下一集时为 `nil`
     private(set) var nextEpisodeID: Int32?
-    /// 通过「下一集」切换到的剧集. 视频就绪或没有资源时为 `nil`, 换源重试期间保留
-    private var skipTargetID: Int32?
-    var isSkippingEpisodes: Bool { skipTargetID != nil }
-    /// 切换后还没有查到新的下一集时, 又按下「下一集」的次数
-    @ObservationIgnored
-    private var pendingSkips = 0
-    /// 连续按「下一集」时, 查询新的下一集期间也保留按钮, 否则焦点会移到其他按钮上
-    var isNextEpisodeButtonVisible: Bool { nextEpisodeID != nil || isSkippingEpisodes }
     /// 正在提示跳过的片头或片尾
     private(set) var skipSegment: TvSkipSegment? { didSet { restartSkipTimeout() } }
     var isTransportBarVisible = false {
@@ -114,7 +106,7 @@ final class EpisodePlayerModel {
                 }
             },
             onNextEpisode: { [weak self] episodeID in
-                MainActor.assumeIsolated { self?.updateNextEpisode(episodeID?.int32Value) }
+                MainActor.assumeIsolated { self?.nextEpisodeID = episodeID?.int32Value }
             }
         )
     }
@@ -141,33 +133,16 @@ final class EpisodePlayerModel {
 
     func clearManualSource() { playback?.clearManualSource() }
 
-    func switchEpisode(_ episodeID: Int32) {
-        skipTargetID = nil
-        pendingSkips = 0
-        playback?.switchEpisode(episodeId: episodeID)
-    }
+    func switchEpisode(_ episodeID: Int32) { playback?.switchEpisode(episodeId: episodeID) }
 
     func playNextEpisode() {
-        guard let episodeID = nextEpisodeID else {
-            if isSkippingEpisodes { pendingSkips += 1 }
-            return
-        }
+        guard let episodeID = nextEpisodeID else { return }
         // 切换完成前再次按下时, 不重复切换到同一集
         nextEpisodeID = nil
-        let pendingSkips = pendingSkips
         switchEpisode(episodeID)
-        self.pendingSkips = pendingSkips
-        skipTargetID = episodeID
     }
 
     func restart() { playback?.restart() }
-
-    private func updateNextEpisode(_ episodeID: Int32?) {
-        nextEpisodeID = episodeID
-        guard episodeID != nil, pendingSkips > 0 else { return }
-        pendingSkips -= 1
-        playNextEpisode()
-    }
 
     func selectSpeed(_ speed: Float) { playback?.selectSpeed(speed: speed) }
 
@@ -223,12 +198,6 @@ final class EpisodePlayerModel {
             episode \(state.episodeId): \(state.videoState.name, privacy: .public), \
             source \(state.selectedOption?.sourceName ?? "-", privacy: .public)
             """)
-        }
-        // 按下按钮后可能还会收到上一集的状态
-        if state.episodeId == skipTargetID,
-           [.loaded, .noMedia, .episodeError].contains(state.videoState) {
-            skipTargetID = nil
-            pendingSkips = 0
         }
         self.state = state
         if danmakuEpisodeID != state.episodeId {
@@ -381,7 +350,6 @@ struct EpisodePlayerView: View {
 
     @State private var model = EpisodePlayerModel()
     @State private var picker: Picker?
-    @FocusState private var isNextEpisodeFocused: Bool
 
     var body: some View {
         ZStack {
@@ -405,7 +373,7 @@ struct EpisodePlayerView: View {
                     selectSource: { picker = .source },
                     selectEpisode: episodes.isEmpty ? nil : { picker = .episode },
                     restart: model.restart,
-                    hasNextEpisode: model.isNextEpisodeButtonVisible,
+                    hasNextEpisode: model.nextEpisodeID != nil,
                     playNextEpisode: model.playNextEpisode
                 )
                 .ignoresSafeArea()
@@ -454,11 +422,8 @@ struct EpisodePlayerView: View {
                 if model.state?.options.isEmpty == false {
                     Button("选择数据源") { picker = .source }
                 }
-                if isNextEpisodeButtonVisible {
+                if isFailed, model.nextEpisodeID != nil {
                     Button("下一集", action: model.playNextEpisode)
-                        .focused($isNextEpisodeFocused)
-                        // 按「下一集」后保持焦点, 可以连续按多次来跳过几集
-                        .onAppear { if model.isSkippingEpisodes { isNextEpisodeFocused = true } }
                 }
             }
         }
@@ -466,17 +431,12 @@ struct EpisodePlayerView: View {
         .background {
             // 没有按钮时也需要焦点, 否则遥控器的返回键会退出 App.
             // 不能是按钮的上层视图, 否则按钮出现后焦点会丢失, 而不是移到按钮上
-            if !isFailed, model.state?.options.isEmpty != false, !isNextEpisodeButtonVisible {
+            if !isFailed, model.state?.options.isEmpty != false {
                 Color.clear.focusable()
             }
         }
         // 背景始终为黑色. 不能用 foregroundStyle 指定白色文字, 否则按钮获得焦点后, 文字与白色的按钮背景无法区分
         .environment(\.colorScheme, .dark)
-    }
-
-    /// 首次加载时不显示, 否则它会自动获得焦点, 多按一次播放就会误切换到下一集
-    private var isNextEpisodeButtonVisible: Bool {
-        isFailed ? model.nextEpisodeID != nil : model.isSkippingEpisodes
     }
 
     private var isFailed: Bool {
