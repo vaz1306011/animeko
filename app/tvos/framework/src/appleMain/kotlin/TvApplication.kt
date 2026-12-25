@@ -13,6 +13,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.io.files.SystemFileSystem
 import me.him188.ani.app.data.persistent.dataStores
+import me.him188.ani.app.data.repository.player.PlaybackHistorySyncer
 import me.him188.ani.app.data.repository.user.SettingsRepository
 import me.him188.ani.app.domain.media.cache.storage.MediaSaveDirProvider
 import me.him188.ani.app.domain.media.fetch.MediaSourceManager
@@ -46,7 +47,10 @@ import org.koin.dsl.module
 class TvApplication internal constructor(
     val koin: Koin,
     val scope: CoroutineScope,
-)
+) {
+    /** 从服务器取得其他设备的观看进度, 并上传本机的. App 回到前台时调用. 没有登录时不做任何事. */
+    fun syncPlayHistory() = koin.get<PlaybackHistorySyncer>().requestSync()
+}
 
 /**
  * 使用上次的账号启动数据库, 设置, 网络和登录等服务. 必须在使用其他服务前调用一次.

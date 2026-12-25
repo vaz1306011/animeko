@@ -1,0 +1,309 @@
+/*
+ * Copyright (C) 2024-2026 OpenAni and contributors.
+ *
+ * 此源代码的使用受 GNU AFFERO GENERAL PUBLIC LICENSE version 3 许可证的约束, 可以在以下链接找到该许可证.
+ * Use of this source code is governed by the GNU AGPLv3 license, which can be found at the following link.
+ *
+ * https://github.com/open-ani/ani/blob/main/LICENSE
+ */
+
+package me.him188.ani.tvos
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import me.him188.ani.app.data.models.episode.displayName
+import me.him188.ani.app.data.repository.subject.SubjectCollectionRepository
+import me.him188.ani.app.domain.episode.EpisodeCompletionContext.isKnownCompleted
+import me.him188.ani.app.domain.episode.EpisodeFetchSelectPlayState
+import me.him188.ani.app.domain.episode.EpisodeSession
+import me.him188.ani.app.domain.episode.MediaFetchSelectBundle
+import me.him188.ani.app.domain.episode.SubjectEpisodeInfoBundle
+import me.him188.ani.app.domain.episode.findNeighborEpisode
+import me.him188.ani.app.domain.foundation.LoadError
+import me.him188.ani.app.domain.media.fetch.MediaSourceFetchState
+import me.him188.ani.app.domain.media.fetch.MediaSourceManager
+import me.him188.ani.app.domain.media.resolver.MediaResolver
+import me.him188.ani.app.domain.media.selector.MaybeExcludedMedia
+import me.him188.ani.app.domain.player.VideoLoadingState
+import me.him188.ani.app.domain.player.extension.AutoSelectExtension
+import me.him188.ani.app.domain.player.extension.MarkAsWatchedExtension
+import me.him188.ani.app.domain.player.extension.ObserveWebMediaSourcePreferenceExtension
+import me.him188.ani.app.domain.player.extension.RememberPlayProgressExtension
+import me.him188.ani.app.domain.player.extension.SaveMediaPreferenceExtension
+import me.him188.ani.app.domain.player.extension.SwitchMediaOnPlayerErrorExtension
+import me.him188.ani.app.domain.player.extension.SwitchNextEpisodeExtension
+import me.him188.ani.datasources.api.Media
+import me.him188.ani.datasources.api.source.MediaSourceKind
+import me.him188.ani.utils.coroutines.childScope
+import me.him188.ani.utils.logging.logger
+import me.him188.ani.utils.logging.warn
+import org.openani.mediamp.MediaStatus
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
+
+enum class TvVideoState {
+    /** 正在加载剧集信息 */
+    LOADING_EPISODE,
+
+    /** 正在查询数据源, 还没有选择资源 */
+    SEARCHING,
+
+    /** 所有数据源都已查询完毕, 但没有可以自动选择的资源 */
+    NO_MEDIA,
+
+    /** 已选择资源, 正在取得视频地址 */
+    RESOLVING,
+
+    /** 视频已交给播放器 */
+    LOADED,
+
+    /** 所选资源无法播放. 稍后可能会自动换源 */
+    FAILED,
+
+    /** 剧集信息加载失败 */
+    EPISODE_ERROR,
+}
+
+/** 一个可以选择的资源 */
+class TvMediaOption(
+    val id: String,
+    val sourceName: String,
+    /** 线路或字幕组 */
+    val alliance: String,
+    val resolution: String,
+    val title: String,
+    internal val media: Media,
+)
+
+class TvEpisodePlaybackState(
+    val episodeId: Int,
+    val subjectName: String,
+    /** 例如 `03` */
+    val episodeSort: String,
+    val episodeName: String,
+    val videoState: TvVideoState,
+    val options: List<TvMediaOption>,
+    /** 没有选择时为 `null` */
+    val selectedOptionId: String?,
+    /** 已经查询完毕的数据源数量 */
+    val completedSourceCount: Int,
+    val totalSourceCount: Int,
+)
+
+/**
+ * 播放一个条目的剧集: 查询数据源, 自动选源, 出错时换源, 从上次的进度继续播放, 保存进度, 标记看过和自动连播.
+ *
+ * 由上游的 [EpisodeFetchSelectPlayState] 实现. 必须在主线程使用, 回调也在主线程执行. 不再使用时必须 [close].
+ *
+ * @param player 由此对象管理, [close] 时会一并关闭
+ * @param onState 剧集, 加载状态或可选资源变化时调用
+ */
+class TvEpisodePlayback(
+    private val application: TvApplication,
+    private val player: TvPlayer,
+    subjectId: Int,
+    episodeId: Int,
+    private val onState: (TvEpisodePlaybackState) -> Unit,
+) {
+    private val koin = application.koin
+    private val backgroundScope: CoroutineScope = application.scope.childScope()
+    private val resolver = koin.get<MediaResolver>()
+
+    private val playState = EpisodeFetchSelectPlayState(
+        subjectId = subjectId,
+        initialEpisodeId = episodeId,
+        player = player.mediampPlayer,
+        backgroundScope = backgroundScope,
+        extensions = listOf(
+            RememberPlayProgressExtension,
+            MarkAsWatchedExtension,
+            SwitchNextEpisodeExtension.Factory { findNextEpisode(subjectId, it) },
+            SwitchMediaOnPlayerErrorExtension,
+            AutoSelectExtension,
+            SaveMediaPreferenceExtension,
+            ObserveWebMediaSourcePreferenceExtension,
+        ),
+        koin = koin,
+        sharingStarted = SharingStarted.WhileSubscribed(5_000),
+    )
+
+    private val callbackJob: Job
+
+    init {
+        callbackJob = backgroundScope.launch(Dispatchers.Main) {
+            awaitMediaSources()
+            playState.onUIReady()
+            @OptIn(ExperimentalCoroutinesApi::class)
+            playState.episodeSessionFlow.flatMapLatest { observeState(it) }.collect { onState(it) }
+        }
+    }
+
+    /**
+     * 首次启动 App 时数据源订阅还没有下载完, 而查询会话只使用创建时已有的数据源, 因此需要先等待.
+     * 超时后仍然继续, 由界面显示没有资源.
+     */
+    @OptIn(FlowPreview::class)
+    private suspend fun awaitMediaSources() {
+        withTimeoutOrNull(15.seconds) {
+            koin.get<MediaSourceManager>().allInstances
+                .map { instances -> instances.any { it.source.kind == MediaSourceKind.WEB } }
+                .debounce { hasSources -> if (hasSources) 500.milliseconds else Duration.ZERO }
+                .first { it }
+        }
+    }
+
+    fun switchEpisode(episodeId: Int) {
+        backgroundScope.launch { playState.switchEpisode(episodeId) }
+    }
+
+    /** 选择资源, 从当前进度继续播放. 会记住此选择, 之后优先使用相同的数据源. */
+    fun selectOption(option: TvMediaOption) {
+        backgroundScope.launch {
+            playState.episodeSessionFlow.value.fetchSelectFlow.first()?.mediaSelector?.select(option.media)
+        }
+    }
+
+    /** 重新加载剧集信息, 或重新查询数据源. 查询会话中没有任何数据源时需要重新创建此对象. */
+    fun retry() {
+        val session = playState.episodeSessionFlow.value
+        if (session.infoLoadErrorStateFlow.value != null) {
+            session.restartLoad()
+            return
+        }
+        backgroundScope.launch {
+            session.fetchSelectFlow.first()?.mediaFetchSession?.mediaSourceResults?.forEach { it.restart() }
+            // 重新开始自动选源
+            playState.switchEpisode(session.episodeId)
+        }
+    }
+
+    /** 保存进度并停止播放. */
+    fun close() {
+        callbackJob.cancel()
+        application.scope.launch(Dispatchers.Main) {
+            try {
+                withContext(Dispatchers.Default) { playState.onClose() }
+            } catch (e: Exception) {
+                logger.warn(e) { "Failed to close playback" }
+            } finally {
+                backgroundScope.cancel()
+                player.close()
+            }
+        }
+    }
+
+    private suspend fun findNextEpisode(subjectId: Int, episodeId: Int): Int? {
+        val subject = koin.get<SubjectCollectionRepository>().subjectCollectionFlow(subjectId).first()
+        return subject.episodes.findNeighborEpisode(episodeId, offset = 1)
+            ?.takeIf { it.episodeInfo.isKnownCompleted(subject.recurrence) }
+            ?.episodeId
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun observeState(session: EpisodeSession): Flow<TvEpisodePlaybackState> = combine(
+        session.infoBundleFlow.onStart { emit(null) },
+        session.infoLoadErrorStateFlow,
+        session.fetchSelectFlow.onStart { emit(null) }.flatMapLatest { observeMedia(it) },
+        playState.playerSession.videoLoadingState,
+        player.mediampPlayer.state.map { it.mediaStatus == MediaStatus.Idle }.distinctUntilChanged(),
+    ) { info, error, media, loadingState, isPlayerIdle ->
+        buildState(session.episodeId, info, error, media, loadingState, isPlayerIdle)
+    }
+
+    private class MediaState(
+        val options: List<TvMediaOption>,
+        val selectedId: String?,
+        val completedSourceCount: Int,
+        val totalSourceCount: Int,
+        val isCompleted: Boolean,
+    )
+
+    private fun observeMedia(bundle: MediaFetchSelectBundle?): Flow<MediaState> {
+        if (bundle == null) return flowOf(MediaState(emptyList(), null, 0, 0, isCompleted = false))
+        val sources = bundle.mediaFetchSession.mediaSourceResults
+        val sourceNames = sources.associate { it.mediaSourceId to it.sourceInfo.displayName }
+        val completedCount: Flow<Int> =
+            if (sources.isEmpty()) flowOf(0) else combine(sources.map { it.state }) { states ->
+                states.count { it is MediaSourceFetchState.Completed || it is MediaSourceFetchState.Disabled }
+            }
+        return combine(
+            bundle.mediaSelector.filteredCandidates.onStart { emit(emptyList()) },
+            bundle.mediaSelector.selected,
+            completedCount,
+        ) { candidates, selected, completed ->
+            MediaState(
+                options = candidates.filterIsInstance<MaybeExcludedMedia.Included>()
+                    .map { it.result }
+                    .filter { media -> resolver.supports(media) }
+                    .map { media ->
+                        TvMediaOption(
+                            id = media.mediaId,
+                            sourceName = sourceNames[media.mediaSourceId] ?: media.mediaSourceId,
+                            alliance = media.properties.alliance,
+                            resolution = media.properties.resolution,
+                            title = media.originalTitle,
+                            media = media,
+                        )
+                    },
+                selectedId = selected?.mediaId,
+                completedSourceCount = completed,
+                totalSourceCount = sources.size,
+                isCompleted = completed == sources.size,
+            )
+        }
+    }
+
+    private fun buildState(
+        episodeId: Int,
+        info: SubjectEpisodeInfoBundle?,
+        error: LoadError?,
+        media: MediaState,
+        loadingState: VideoLoadingState,
+        isPlayerIdle: Boolean,
+    ) = TvEpisodePlaybackState(
+        episodeId = episodeId,
+        subjectName = info?.subjectInfo?.displayName.orEmpty(),
+        episodeSort = info?.episodeInfo?.sort?.toString().orEmpty(),
+        episodeName = info?.episodeInfo?.displayName.orEmpty(),
+        videoState = when {
+            info == null -> if (error != null) TvVideoState.EPISODE_ERROR else TvVideoState.LOADING_EPISODE
+            media.selectedId == null ->
+                if (media.isCompleted) {
+                    TvVideoState.NO_MEDIA
+                } else {
+                    TvVideoState.SEARCHING
+                }
+
+            loadingState is VideoLoadingState.Failed -> TvVideoState.FAILED
+            // 切换剧集后, 在开始加载新的资源前 loadingState 仍是上一集的状态
+            loadingState is VideoLoadingState.Succeed && !isPlayerIdle -> TvVideoState.LOADED
+            else -> TvVideoState.RESOLVING
+        },
+        options = media.options,
+        selectedOptionId = media.selectedId,
+        completedSourceCount = media.completedSourceCount,
+        totalSourceCount = media.totalSourceCount,
+    )
+
+    private companion object {
+        private val logger = logger<TvEpisodePlayback>()
+    }
+}

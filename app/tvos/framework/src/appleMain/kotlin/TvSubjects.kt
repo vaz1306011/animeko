@@ -1,0 +1,307 @@
+/*
+ * Copyright (C) 2024-2026 OpenAni and contributors.
+ *
+ * 此源代码的使用受 GNU AFFERO GENERAL PUBLIC LICENSE version 3 许可证的约束, 可以在以下链接找到该许可证.
+ * Use of this source code is governed by the GNU AGPLv3 license, which can be found at the following link.
+ *
+ * https://github.com/open-ani/ani/blob/main/LICENSE
+ */
+
+package me.him188.ani.tvos
+
+import androidx.paging.PagingData
+import androidx.paging.filter
+import androidx.paging.map
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.plus
+import me.him188.ani.app.data.models.episode.displayName
+import me.him188.ani.app.data.models.player.EpisodeHistory
+import me.him188.ani.app.data.models.player.playProgress
+import me.him188.ani.app.data.models.preference.NsfwMode
+import me.him188.ani.app.data.models.subject.SubjectCollectionInfo
+import me.him188.ani.app.data.models.subject.SubjectInfo
+import me.him188.ani.app.data.models.subject.subjectInfo
+import me.him188.ani.app.data.network.TrendsRepository
+import me.him188.ani.app.data.repository.player.EpisodePlayHistoryRepository
+import me.him188.ani.app.data.repository.player.PlaybackHistorySyncer
+import me.him188.ani.app.data.repository.subject.FollowedSubjectsRepository
+import me.him188.ani.app.data.repository.subject.SubjectCollectionRepository
+import me.him188.ani.app.data.repository.subject.SubjectSearchRepository
+import me.him188.ani.app.data.repository.user.SettingsRepository
+import me.him188.ani.app.domain.episode.EpisodeCompletionContext.isKnownOnAir
+import me.him188.ani.app.domain.episode.findNeighborEpisode
+import me.him188.ani.app.domain.search.SubjectSearchQuery
+import me.him188.ani.app.domain.search.withNsfwFilter
+import me.him188.ani.datasources.api.PackedDate
+import me.him188.ani.datasources.api.topic.UnifiedCollectionType
+import me.him188.ani.utils.coroutines.childScope
+import me.him188.ani.utils.logging.logger
+import me.him188.ani.utils.logging.warn
+
+class TvSubject(
+    val id: Int,
+    val name: String,
+    val imageUrl: String,
+)
+
+/** 播放过的剧集, 包含从其他设备同步来的记录. */
+class TvPlayHistory(
+    val subject: TvSubject,
+    val episodeId: Int,
+    /** 例如 `03` */
+    val episodeSort: String,
+    val episodeName: String,
+    /** `0..1` */
+    val progress: Float,
+)
+
+/** 首页和搜索的条目列表. 各方法返回的 [TvSubjectPager] 由调用方关闭. */
+class TvSubjectCatalog(private val application: TvApplication) {
+    private val koin = application.koin
+    private val nsfwMode: Flow<NsfwMode> =
+        koin.get<SettingsRepository>().uiSettings.flow.map { it.searchSettings.nsfwMode }.distinctUntilChanged()
+
+    /** Bangumi 热度排行 */
+    fun trending(onUpdate: (TvSubjectPage) -> Unit): TvSubjectPager =
+        pager(onUpdate) { mode ->
+            koin.get<TrendsRepository>().trendingRankingPager().map { page ->
+                page.map { it.subject.subjectInfo }.filter { it.isVisible(mode) }.map { it.toTvSubject() }
+            }
+        }
+
+    /** 用户在追的条目, 有新剧集可看的在前. 需要登录. */
+    fun followed(onUpdate: (TvSubjectPage) -> Unit): TvSubjectPager =
+        pager(onUpdate) { mode ->
+            koin.get<FollowedSubjectsRepository>().followedSubjectsPager().map { page ->
+                page.map { it.subjectInfo }.filter { it.isVisible(mode) }.map { it.toTvSubject() }
+            }
+        }
+
+    fun search(keywords: String, onUpdate: (TvSubjectPage) -> Unit): TvSubjectPager =
+        pager(onUpdate) { mode ->
+            val query = SubjectSearchQuery(keywords).normalized().withNsfwFilter(mode)
+            koin.get<SubjectSearchRepository>().searchSubjects(query).map { page ->
+                page.map { it.subjectInfo }.filter { it.isVisible(mode) }.map { it.toTvSubject() }
+            }
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun pager(
+        onUpdate: (TvSubjectPage) -> Unit,
+        pages: (NsfwMode) -> Flow<PagingData<TvSubject>>,
+    ) = TvSubjectPager(application, nsfwMode.flatMapLatest { pages(it) }, onUpdate)
+
+    /** 界面没有模糊封面的功能, 因此只在用户选择直接显示时才列出 NSFW 条目. */
+    private fun SubjectInfo.isVisible(mode: NsfwMode) = !nsfw || mode == NsfwMode.DISPLAY
+}
+
+/**
+ * 观察最近播放的剧集, 每个条目只包含最近的一集. 不再使用时必须 [close]. 回调在主线程执行.
+ */
+class TvPlayHistoryObserver(
+    application: TvApplication,
+    onUpdate: (List<TvPlayHistory>) -> Unit,
+) {
+    private val scope: CoroutineScope = application.scope.childScope()
+
+    init {
+        scope.launch(Dispatchers.Main) {
+            application.koin.get<EpisodePlayHistoryRepository>().flow
+                .map { it.toRecentHistories() }
+                .collect { onUpdate(it) }
+        }
+    }
+
+    fun close() = scope.cancel()
+
+    private fun List<EpisodeHistory>.toRecentHistories(): List<TvPlayHistory> =
+        sortedByDescending { it.updatedAtMillis }
+            .distinctBy { it.subjectId }
+            .mapNotNull { history ->
+                val subjectId = history.subjectId ?: return@mapNotNull null
+                TvPlayHistory(
+                    subject = TvSubject(
+                        subjectId,
+                        history.subjectName.orEmpty(),
+                        history.subjectImageUrl.orEmpty(),
+                    ),
+                    episodeId = history.episodeId,
+                    episodeSort = history.episodeSort?.formatEpisodeSort().orEmpty(),
+                    episodeName = history.episodeName.orEmpty(),
+                    progress = history.playProgress ?: 0f,
+                )
+            }
+            .take(MAX_COUNT)
+
+    private companion object {
+        const val MAX_COUNT = 20
+    }
+}
+
+private fun Float.formatEpisodeSort(): String =
+    if (this == toInt().toFloat()) toInt().toString().padStart(2, '0') else toString()
+
+enum class TvCollectionType {
+    NOT_COLLECTED, WISH, DOING, DONE, ON_HOLD, DROPPED;
+
+    internal fun toUnified(): UnifiedCollectionType = UnifiedCollectionType.valueOf(name)
+
+    internal companion object {
+        fun from(type: UnifiedCollectionType): TvCollectionType = valueOf(type.name)
+    }
+}
+
+class TvEpisode(
+    val id: Int,
+    /** 例如 `03` */
+    val sort: String,
+    val name: String,
+    /** 剧照, 没有时为 `null` */
+    val imageUrl: String?,
+    val isWatched: Boolean,
+    /** 还没有播出 */
+    val isUpcoming: Boolean,
+    /** 上次播放到的位置, `0..1`. 没有播放过时为 0 */
+    val progress: Float,
+)
+
+class TvSubjectDetails(
+    val subject: TvSubject,
+    val originalName: String,
+    val summary: String,
+    val backdropUrl: String?,
+    /** 例如 `2023-09-29`, 未知时为空 */
+    val airDate: String,
+    /** 例如 `8.8`, 没有评分时为空 */
+    val score: String,
+    val tags: List<String>,
+    val collectionType: TvCollectionType,
+    val episodes: List<TvEpisode>,
+    /** 继续观看的剧集. 没有可以播放的剧集时为 -1 */
+    val nextEpisodeId: Int,
+)
+
+/**
+ * 加载并观察条目详情, 观看进度. 不再使用时必须 [close]. 回调在主线程执行.
+ *
+ * @param onError 加载失败时调用, 可以用 [retry] 重试
+ */
+class TvSubjectDetailsLoader(
+    private val application: TvApplication,
+    private val subjectId: Int,
+    private val onUpdate: (TvSubjectDetails) -> Unit,
+    private val onError: (TvLoadError) -> Unit,
+) {
+    private val koin = application.koin
+    private val collections = koin.get<SubjectCollectionRepository>()
+    private val histories = koin.get<EpisodePlayHistoryRepository>()
+    private val scope: CoroutineScope = application.scope.childScope() + Dispatchers.Main
+    private var loadJob: Job? = null
+
+    init {
+        // 取得其他设备的最新进度
+        koin.get<PlaybackHistorySyncer>().requestSync()
+        retry()
+    }
+
+    fun retry() {
+        loadJob?.cancel()
+        loadJob = scope.launch {
+            try {
+                observeDetails().collect { onUpdate(it) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logger.warn(e) { "Failed to load subject $subjectId" }
+                onError(TvLoadError.from(e))
+            }
+        }
+    }
+
+    /** 修改收藏类型. 需要登录. 成功后会通过 `onUpdate` 更新, 失败时调用 `onError`. */
+    fun setCollectionType(type: TvCollectionType) {
+        // 即使离开了页面也要完成
+        application.scope.launch(Dispatchers.Main) {
+            try {
+                collections.setSubjectCollectionTypeOrDelete(
+                    subjectId,
+                    type.toUnified().takeIf { it != UnifiedCollectionType.NOT_COLLECTED },
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logger.warn(e) { "Failed to set collection type of subject $subjectId" }
+                onError(TvLoadError.from(e))
+            }
+        }
+    }
+
+    fun close() = scope.cancel()
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun observeDetails(): Flow<TvSubjectDetails> =
+        collections.subjectCollectionFlow(subjectId).flatMapLatest { info ->
+            histories.flowByEpisodeIds(info.episodes.map { it.episodeId }).map { histories ->
+                info.toTvSubjectDetails(histories.associateBy { it.episodeId })
+            }
+        }
+
+    private companion object {
+        private val logger = logger<TvSubjectDetailsLoader>()
+    }
+}
+
+private fun SubjectInfo.toTvSubject() = TvSubject(subjectId, displayName, imageLarge)
+
+private fun SubjectCollectionInfo.toTvSubjectDetails(histories: Map<Int, EpisodeHistory>) = TvSubjectDetails(
+    subject = subjectInfo.toTvSubject(),
+    originalName = subjectInfo.name,
+    summary = subjectInfo.summary,
+    backdropUrl = subjectInfo.tmdbArt?.primaryBackdrop?.large,
+    airDate = subjectInfo.airDate.takeIf { it != PackedDate.Invalid }?.toString().orEmpty(),
+    score = subjectInfo.ratingInfo.score.takeIf { subjectInfo.ratingInfo.scoreFloat > 0f }.orEmpty(),
+    tags = subjectInfo.tags.sortedByDescending { it.count }.take(6).map { it.name },
+    collectionType = TvCollectionType.from(collectionType),
+    episodes = episodes.map { episode ->
+        TvEpisode(
+            id = episode.episodeId,
+            sort = episode.episodeInfo.sort.toString(),
+            name = episode.episodeInfo.displayName,
+            imageUrl = episode.episodeInfo.imageMedium,
+            isWatched = episode.collectionType == UnifiedCollectionType.DONE,
+            isUpcoming = episode.episodeInfo.isKnownOnAir(recurrence),
+            progress = histories[episode.episodeId]?.playProgress ?: 0f,
+        )
+    },
+    nextEpisodeId = findNextEpisodeId(histories) ?: -1,
+)
+
+/** 最近播放的一集没有看完时继续看它, 看完了则看下一集. 没有播放记录时根据收藏进度决定. */
+private fun SubjectCollectionInfo.findNextEpisodeId(histories: Map<Int, EpisodeHistory>): Int? {
+    fun canPlay(episodeId: Int) = episodes.any {
+        it.episodeId == episodeId && !it.episodeInfo.isKnownOnAir(recurrence)
+    }
+
+    val latest = histories.values.maxByOrNull { it.updatedAtMillis }
+    if (latest != null) {
+        val isWatched = episodes.any {
+            it.episodeId == latest.episodeId && it.collectionType == UnifiedCollectionType.DONE
+        }
+        val isFinished = latest.isFinished || (isWatched && (latest.playProgress ?: 0f) >= 0.9f)
+        if (!isFinished) return latest.episodeId
+        episodes.findNeighborEpisode(latest.episodeId, offset = 1)
+            ?.episodeId?.takeIf(::canPlay)?.let { return it }
+    }
+    return progressInfo.nextEpisodeIdToPlay?.takeIf(::canPlay)
+        ?: episodes.firstOrNull { canPlay(it.episodeId) }?.episodeId
+}
