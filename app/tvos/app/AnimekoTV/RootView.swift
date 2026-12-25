@@ -12,7 +12,7 @@ import SwiftUI
 
 /// 分页的名称和顺序与 Android TV 版相同.
 ///
-/// 启动参数 `-subjectID <id>` 会直接打开条目详情, 同时有 `-episodeID <id>` 时直接播放.
+/// 启动参数 `-subjectID <id>` 会直接打开条目详情, 同时有 `-episodeID <id>` 时开始播放. 从 Top Shelf 打开时相同.
 struct RootView: View {
     /// 启动参数只在 App 启动时处理一次, 切换账号时跳过
     private static var hasOpenedLaunchArguments = false
@@ -26,7 +26,7 @@ struct RootView: View {
     @State private var exploration: ExplorationModel
     @State private var account: AccountModel
     @State private var path: [SubjectRoute] = []
-    @State private var launchEpisode: EpisodeRoute?
+    @State private var topShelf: TopShelfPublisher
     @Environment(\.scenePhase) private var scenePhase
 
     init(application: TvApplication, app: AppModel) {
@@ -35,6 +35,7 @@ struct RootView: View {
         _schedule = State(initialValue: ScheduleModel(application: application))
         _collection = State(initialValue: CollectionModel(application: application))
         _exploration = State(initialValue: ExplorationModel(application: application))
+        _topShelf = State(initialValue: TopShelfPublisher(application: application))
         _account = State(initialValue: AccountModel(application: application))
     }
 
@@ -59,15 +60,17 @@ struct RootView: View {
             }
             .navigationDestination(for: SubjectRoute.self) { route in
                 SubjectDetailsView(application: application, route: route, isLoggedIn: account.user != nil)
+                    .id(route)
             }
-        }
-        .fullScreenCover(item: $launchEpisode) { route in
-            EpisodePlayerView(application: application, route: route, episodes: [])
         }
         .task {
             exploration.start()
             account.start()
+            topShelf.start()
             openLaunchArguments()
+        }
+        .onOpenURL { url in
+            if let link = SubjectLink(url: url) { open(link) }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { application.syncPlayHistory() }
@@ -80,11 +83,13 @@ struct RootView: View {
         let subjectID = Int32(clamping: UserDefaults.standard.integer(forKey: "subjectID"))
         let episodeID = Int32(clamping: UserDefaults.standard.integer(forKey: "episodeID"))
         guard subjectID != 0 else { return }
-        if episodeID != 0 {
-            launchEpisode = EpisodeRoute(subjectID: subjectID, episodeID: episodeID)
-        } else {
-            path = [SubjectRoute(id: subjectID, name: "", imageURL: "")]
-        }
+        open(SubjectLink(subjectID: subjectID, episodeID: episodeID == 0 ? nil : episodeID))
+    }
+
+    private func open(_ link: SubjectLink) {
+        path = [
+            SubjectRoute(id: link.subjectID, name: "", imageURL: "", playEpisodeID: link.episodeID, linkID: UUID())
+        ]
     }
 }
 
@@ -97,11 +102,17 @@ struct SubjectRoute: Hashable {
     /// 详情加载完成前显示
     let name: String
     let imageURL: String
+    /// 详情加载完成后自动播放的剧集
+    let playEpisodeID: Int32?
+    /// 从链接打开时每次不同, 使重复打开同一个链接也会重新进入页面
+    let linkID: UUID?
 
-    init(id: Int32, name: String, imageURL: String) {
+    init(id: Int32, name: String, imageURL: String, playEpisodeID: Int32? = nil, linkID: UUID? = nil) {
         self.id = id
         self.name = name
         self.imageURL = imageURL
+        self.playEpisodeID = playEpisodeID
+        self.linkID = linkID
     }
 
     init(_ subject: TvSubject) {

@@ -157,36 +157,37 @@ class TvPlayHistoryObserver(
     init {
         scope.launch(Dispatchers.Main) {
             application.koin.get<EpisodePlayHistoryRepository>().flow
-                .map { it.toRecentHistories() }
+                .map { it.toRecentHistories(MAX_COUNT) }
                 .collect { onUpdate(it) }
         }
     }
 
     fun close() = scope.cancel()
 
-    private fun List<EpisodeHistory>.toRecentHistories(): List<TvPlayHistory> =
-        sortedByDescending { it.updatedAtMillis }
-            .distinctBy { it.subjectId }
-            .mapNotNull { history ->
-                val subjectId = history.subjectId ?: return@mapNotNull null
-                TvPlayHistory(
-                    subject = TvSubject(
-                        subjectId,
-                        history.subjectName.orEmpty(),
-                        history.subjectImageUrl.orEmpty(),
-                    ),
-                    episodeId = history.episodeId,
-                    episodeSort = history.episodeSort?.formatEpisodeSort().orEmpty(),
-                    episodeName = history.episodeName.orEmpty(),
-                    progress = history.playProgress ?: 0f,
-                )
-            }
-            .take(MAX_COUNT)
-
     private companion object {
         const val MAX_COUNT = 20
     }
 }
+
+/** 每个条目最近播放的一集, 最近的在前. */
+internal fun List<EpisodeHistory>.toRecentHistories(maxCount: Int): List<TvPlayHistory> =
+    sortedByDescending { it.updatedAtMillis }
+        .distinctBy { it.subjectId }
+        .mapNotNull { history ->
+            val subjectId = history.subjectId ?: return@mapNotNull null
+            TvPlayHistory(
+                subject = TvSubject(
+                    subjectId,
+                    history.subjectName.orEmpty(),
+                    history.subjectImageUrl.orEmpty(),
+                ),
+                episodeId = history.episodeId,
+                episodeSort = history.episodeSort?.formatEpisodeSort().orEmpty(),
+                episodeName = history.episodeName.orEmpty(),
+                progress = history.playProgress ?: 0f,
+            )
+        }
+        .take(maxCount)
 
 private fun Float.formatEpisodeSort(): String =
     if (this == toInt().toFloat()) toInt().toString().padStart(2, '0') else toString()

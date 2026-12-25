@@ -77,6 +77,11 @@ struct SubjectDetailsView: View {
         }
         .onAppear { model.start(application: application, subjectID: route.id) }
         .onDisappear { model.close() }
+        .onChange(of: model.details != nil) { _, isLoaded in
+            if isLoaded, let episodeID = route.playEpisodeID {
+                playing = EpisodeRoute(subjectID: route.id, episodeID: episodeID)
+            }
+        }
         .alert(
             model.error?.message ?? "",
             isPresented: Binding(

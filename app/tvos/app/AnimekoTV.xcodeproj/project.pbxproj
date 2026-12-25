@@ -6,16 +6,64 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		A11E0000000000000000001D /* TopShelf.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = A11E00000000000000000011 /* TopShelf.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		A11E0000000000000000001B /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A11E0000000000000000000A /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A11E00000000000000000016;
+			remoteInfo = TopShelf;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		A11E0000000000000000001C /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				A11E0000000000000000001D /* TopShelf.appex in Embed App Extensions */,
+			);
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
 /* Begin PBXFileReference section */
 		A11E00000000000000000001 /* AnimekoTV.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = AnimekoTV.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A11E00000000000000000011 /* TopShelf.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = TopShelf.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		A11E0000000000000000001F /* Exceptions for "TopShelf" folder in "AnimekoTV" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				TopShelfStore.swift,
+			);
+			target = A11E00000000000000000006 /* AnimekoTV */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		A11E00000000000000000002 /* AnimekoTV */ = {isa = PBXFileSystemSynchronizedRootGroup; path = AnimekoTV; sourceTree = "<group>"; };
+		A11E00000000000000000012 /* TopShelf */ = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (A11E0000000000000000001F /* Exceptions for "TopShelf" folder in "AnimekoTV" target */, ); path = TopShelf; sourceTree = "<group>"; };
+		A11E0000000000000000001E /* Config */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Config; sourceTree = "<group>"; };
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
 		A11E00000000000000000003 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A11E00000000000000000014 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -29,6 +77,8 @@
 			isa = PBXGroup;
 			children = (
 				A11E00000000000000000002 /* AnimekoTV */,
+				A11E00000000000000000012 /* TopShelf */,
+				A11E0000000000000000001E /* Config */,
 				A11E00000000000000000005 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -37,6 +87,7 @@
 			isa = PBXGroup;
 			children = (
 				A11E00000000000000000001 /* AnimekoTV.app */,
+				A11E00000000000000000011 /* TopShelf.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -52,10 +103,12 @@
 				A11E00000000000000000008 /* Sources */,
 				A11E00000000000000000003 /* Frameworks */,
 				A11E00000000000000000009 /* Resources */,
+				A11E0000000000000000001C /* Embed App Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				A11E0000000000000000001A /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				A11E00000000000000000002 /* AnimekoTV */,
@@ -64,6 +117,26 @@
 			productName = AnimekoTV;
 			productReference = A11E00000000000000000001 /* AnimekoTV.app */;
 			productType = "com.apple.product-type.application";
+		};
+		A11E00000000000000000016 /* TopShelf */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A11E00000000000000000017 /* Build configuration list for PBXNativeTarget "TopShelf" */;
+			buildPhases = (
+				A11E00000000000000000013 /* Sources */,
+				A11E00000000000000000014 /* Frameworks */,
+				A11E00000000000000000015 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				A11E00000000000000000012 /* TopShelf */,
+			);
+			name = TopShelf;
+			productName = TopShelf;
+			productReference = A11E00000000000000000011 /* TopShelf.appex */;
+			productType = "com.apple.product-type.app-extension";
 		};
 /* End PBXNativeTarget section */
 
@@ -87,12 +160,20 @@
 			projectRoot = "";
 			targets = (
 				A11E00000000000000000006 /* AnimekoTV */,
+				A11E00000000000000000016 /* TopShelf */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
 		A11E00000000000000000009 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A11E00000000000000000015 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -127,13 +208,30 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A11E00000000000000000013 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		A11E0000000000000000001A /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A11E00000000000000000016 /* TopShelf */;
+			targetProxy = A11E0000000000000000001B /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		A11E0000000000000000000D /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
+				APP_BUNDLE_ID = org.openani.animeko.tvos;
+				APP_GROUP_ID = "group.$(APP_BUNDLE_ID)";
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
 				DEBUG_INFORMATION_FORMAT = dwarf;
@@ -151,6 +249,8 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
+				APP_BUNDLE_ID = org.openani.animeko.tvos;
+				APP_GROUP_ID = "group.$(APP_BUNDLE_ID)";
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
@@ -166,10 +266,12 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ARCHS = arm64;
+				CODE_SIGN_ENTITLEMENTS = Config/AppGroup.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				FRAMEWORK_SEARCH_PATHS = "$(SRCROOT)/../framework/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)";
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Config/AnimekoTV-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = Animeko;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UIUserInterfaceStyle = Automatic;
@@ -180,7 +282,7 @@
 					AnimekoKit,
 				);
 				ASSETCATALOG_COMPILER_APPICON_NAME = "App Icon & Top Shelf Image";
-				PRODUCT_BUNDLE_IDENTIFIER = org.openani.animeko.tvos;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(APP_BUNDLE_ID)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = 3;
@@ -191,10 +293,12 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ARCHS = arm64;
+				CODE_SIGN_ENTITLEMENTS = Config/AppGroup.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				FRAMEWORK_SEARCH_PATHS = "$(SRCROOT)/../framework/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)";
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Config/AnimekoTV-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = Animeko;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UIUserInterfaceStyle = Automatic;
@@ -205,8 +309,48 @@
 					AnimekoKit,
 				);
 				ASSETCATALOG_COMPILER_APPICON_NAME = "App Icon & Top Shelf Image";
-				PRODUCT_BUNDLE_IDENTIFIER = org.openani.animeko.tvos;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(APP_BUNDLE_ID)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 3;
+			};
+			name = Release;
+		};
+		A11E00000000000000000018 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = arm64;
+				CODE_SIGN_ENTITLEMENTS = Config/AppGroup.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Config/TopShelf-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = Animeko;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(APP_BUNDLE_ID).TopShelf";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 3;
+			};
+			name = Debug;
+		};
+		A11E00000000000000000019 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = arm64;
+				CODE_SIGN_ENTITLEMENTS = Config/AppGroup.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Config/TopShelf-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = Animeko;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(APP_BUNDLE_ID).TopShelf";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = 3;
 			};
@@ -229,6 +373,15 @@
 			buildConfigurations = (
 				A11E0000000000000000000D /* Debug */,
 				A11E0000000000000000000E /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A11E00000000000000000017 /* Build configuration list for PBXNativeTarget "TopShelf" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A11E00000000000000000018 /* Debug */,
+				A11E00000000000000000019 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

@@ -16,7 +16,7 @@
 | `:app-data` | 数据库、设置、登录、选源、弹幕加载等业务逻辑，以及从网页源码中提取视频的 `PageSourceMediaResolver` |
 | `:application` | Koin 装配、服务器选择和启动任务 |
 | `:framework` | 供 Xcode 使用的 `AnimekoKit.framework`：App 启动入口，以及供 SwiftUI 使用的条目、剧集播放、登录和弹幕接口 |
-| `app/` | SwiftUI App 与 Xcode 工程 |
+| `app/` | SwiftUI App、Top Shelf 扩展与 Xcode 工程 |
 
 分页的名称和顺序与 Android TV 版相同：搜索、探索、时间表、追番，另有管理账号的「我的」。尚无设置界面。
 
@@ -60,6 +60,12 @@
 - `-subjectID <id>`：启动后打开条目详情。
 - `-subjectID <id> -episodeID <id>`：启动后直接播放指定剧集。
 
+安装到 Apple TV 时，用构建设置 `APP_BUNDLE_ID` 指定自己的 Bundle ID，Top Shelf 扩展和 App Group 的 ID 由它生成：
+
+```shell
+xcodebuild -project app/AnimekoTV.xcodeproj -scheme AnimekoTV -destination "id=<设备 UDID>" -allowProvisioningUpdates DEVELOPMENT_TEAM=<团队 ID> APP_BUNDLE_ID=<Bundle ID> build
+```
+
 选源和播放状态的变化会写入系统日志：
 
 ```shell
@@ -73,6 +79,14 @@ xcrun simctl spawn booted log stream --predicate 'subsystem == "org.openani.anim
 选源、自动换源、连播、续播和标记看过使用上游的 `EpisodeFetchSelectPlayState` 及其扩展，由 `TvEpisodePlayback` 装配。
 
 观看进度总是保存在本机。登录后由上游的 `PlaybackHistorySyncer` 与其他设备同步：保存进度时、App 回到前台时和打开条目详情时触发。
+
+## Top Shelf
+
+App 位于主屏幕第一行并被选中时，屏幕上方显示当前账号最近播放的 10 个条目。选择后打开详情，按遥控器的播放键直接播放。
+
+内容由独立进程中的扩展 `TopShelf` 提供。它不启动 Kotlin 部分，只读取 App 通过 App Group 写入的列表：`TvTopShelfObserver` 观察播放记录，`TopShelfPublisher` 写入并通知系统刷新。扩展通过 `animeko-tv://subject/<条目 ID>?episode=<剧集 ID>` 打开 App。
+
+模拟器首次安装扩展后可能不显示内容，重启模拟器即可。
 
 ## 弹幕
 
