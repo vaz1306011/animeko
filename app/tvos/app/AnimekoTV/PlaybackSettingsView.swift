@@ -52,7 +52,9 @@ struct PlaybackSettingsView: View {
             if let state = model.state {
                 VStack(spacing: 24) {
                     ForEach(Self.options, id: \.self) { option in
-                        row(option, isEnabled: state.isEnabled(option: option))
+                        SettingsRow(
+                            title: option.title, message: option.message, isOn: state.isEnabled(option: option)
+                        ) { model.toggle(option) }
                     }
                     // 一直显示这一行, 否则插入时会丢失焦点
                     Menu {
@@ -78,22 +80,6 @@ struct PlaybackSettingsView: View {
         .scrollClipDisabled()
         .onAppear { model.start(application: application) }
         .onDisappear { model.close() }
-    }
-
-    private func row(_ option: TvPlaybackOption, isEnabled: Bool) -> some View {
-        Button { model.toggle(option) } label: {
-            HStack(spacing: 40) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(option.title)
-                    Text(option.message).font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Text(isEnabled ? "开" : "关").foregroundStyle(.secondary)
-            }
-            .padding(.vertical, 8)
-        }
-        .accessibilityLabel(option.title)
-        .accessibilityValue(isEnabled ? "开" : "关")
     }
 }
 
