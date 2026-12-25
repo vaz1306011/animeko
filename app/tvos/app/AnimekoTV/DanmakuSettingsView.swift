@@ -172,6 +172,12 @@ private struct DanmakuPreviewColumn: View {
     }
 }
 
+private enum DanmakuPanelRow: Hashable {
+    case match
+    case option(TvDanmakuOption)
+    case property(TvDanmakuProperty)
+}
+
 /// 播放界面的信息面板中的弹幕设置, 调整时可以看到画面上的弹幕.
 struct DanmakuSettingsPanel: View {
     let model: DanmakuSettingsModel
@@ -179,22 +185,37 @@ struct DanmakuSettingsPanel: View {
     let count: () -> Int32?
     let match: () -> Void
 
+    @FocusState private var focused: DanmakuPanelRow?
+
     var body: some View {
         if let state = model.state {
-            ScrollView {
-                HStack(alignment: .top, spacing: 48) {
-                    column(state, properties: [.fontSize, .opacity, .displayArea, .speed], options: [])
-                    column(state, properties: [.density, .strokeWidth, .fontWeight], options: [.enabled])
-                    VStack(spacing: 16) {
-                        matchButton
-                        column(state, properties: [], options: [.floating, .top, .bottom, .color])
+            ScrollViewReader { proxy in
+                scrollView(state)
+                    // 面板位于屏幕底部, 焦点移到未完全显示的一行时, 系统会滚动到末尾, 使这一行离开画面.
+                    // 因此禁用系统的滚动, 由这里滚动到焦点所在的一行.
+                    .scrollDisabled(true)
+                    .onChange(of: focused) { _, row in
+                        guard let row else { return }
+                        withAnimation { proxy.scrollTo(row, anchor: .center) }
                     }
-                    .focusSection()
-                }
-                .font(.callout)
-                .padding(.horizontal, 40)
-                .padding(.vertical, 24)
             }
+        }
+    }
+
+    private func scrollView(_ state: TvDanmakuSettingsState) -> some View {
+        ScrollView {
+            HStack(alignment: .top, spacing: 48) {
+                column(state, properties: [.fontSize, .opacity, .displayArea, .speed], options: [])
+                column(state, properties: [.density, .strokeWidth, .fontWeight], options: [.enabled])
+                VStack(spacing: 16) {
+                    matchButton
+                    column(state, properties: [], options: [.floating, .top, .bottom, .color])
+                }
+                .focusSection()
+            }
+            .font(.callout)
+            .padding(.horizontal, 40)
+            .padding(.vertical, 24)
         }
     }
 
@@ -207,14 +228,23 @@ struct DanmakuSettingsPanel: View {
             }
             .padding(.vertical, 8)
         }
+        .focused($focused, equals: .match)
+        .id(DanmakuPanelRow.match)
     }
 
     private func column(
         _ state: TvDanmakuSettingsState, properties: [TvDanmakuProperty], options: [TvDanmakuOption]
     ) -> some View {
         VStack(spacing: 16) {
-            ForEach(options, id: \.self) { DanmakuOptionRow(option: $0, state: state, model: model) }
-            ForEach(properties, id: \.self) { DanmakuPropertyRow(property: $0, state: state, model: model) }
+            ForEach(options, id: \.self) { option in
+                DanmakuOptionRow(option: option, state: state, model: model)
+                    .focused($focused, equals: .option(option))
+                    .id(DanmakuPanelRow.option(option))
+            }
+            ForEach(properties, id: \.self) { property in
+                DanmakuPropertyRow(property: property, state: state, model: model, focused: $focused)
+                    .id(DanmakuPanelRow.property(property))
+            }
         }
         .frame(maxWidth: .infinity)
         .focusSection()
@@ -271,6 +301,7 @@ private struct DanmakuPropertyRow: View {
     let property: TvDanmakuProperty
     let state: TvDanmakuSettingsState
     let model: DanmakuSettingsModel
+    let focused: FocusState<DanmakuPanelRow?>.Binding
 
     var body: some View {
         HStack(spacing: 16) {
@@ -289,6 +320,7 @@ private struct DanmakuPropertyRow: View {
         Button { model.adjust(property, increase: increase) } label: {
             Image(systemName: image).frame(width: 24, height: 40)
         }
+        .focused(focused, equals: .property(property))
         .accessibilityLabel("\(label)\(property.title)")
     }
 }
