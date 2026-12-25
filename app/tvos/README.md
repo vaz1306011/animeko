@@ -128,7 +128,7 @@ xcrun simctl spawn booted log stream --predicate 'subsystem == "org.openani.anim
 
 播放到片头或片尾时，画面上会显示跳过按钮并自动获得焦点，按下后跳到结尾；10 秒内没有按下，或按返回键，则隐藏按钮。可以在设置页关闭，与其他平台的「自动跳过 OP 和 ED」是同一个设置。
 
-位置来自 Animeko 服务器的规则，由 `TvOpEdSkipper` 判断；没有规则的剧集不显示按钮。
+位置来自 Animeko 服务器的规则，由 `TvOpEdSkipper` 判断；没有规则的剧集不显示按钮。规则来自用户跳过的位置，起点不到 1 秒的通常是刚开始播放时的误操作，会被忽略。
 
 ## Top Shelf
 
