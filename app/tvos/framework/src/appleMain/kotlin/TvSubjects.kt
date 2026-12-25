@@ -59,6 +59,7 @@ import me.him188.ani.datasources.api.EpisodeSort
 import me.him188.ani.datasources.api.PackedDate
 import me.him188.ani.datasources.api.toLocalDateOrNull
 import me.him188.ani.datasources.api.topic.UnifiedCollectionType
+import me.him188.ani.datasources.api.topic.isDoneOrDropped
 import me.him188.ani.utils.coroutines.childScope
 import me.him188.ani.utils.logging.logger
 import me.him188.ani.utils.logging.warn
@@ -445,11 +446,17 @@ private fun SubjectCollectionInfo.isFinished(history: EpisodeHistory): Boolean {
     return history.isFinished || (isWatched && (history.playProgress ?: 0f) >= 0.9f)
 }
 
-/** 最近播放的一集没有看完时继续看它, 看完了则看下一集. 没有播放记录或下一集还不能播放时为 `null`. */
+/**
+ * 最近播放的一集没有看完时继续看它, 看完了则看下一集. 没有播放记录或下一集还不能播放时为 `null`.
+ *
+ * 下一集已标记看过但没有播放记录时也为 `null`: 它是在其他地方看的, 播放记录不能代表观看进度.
+ */
 private fun SubjectCollectionInfo.findResumeEpisodeId(histories: Map<Int, EpisodeHistory>): Int? {
     val latest = histories.values.maxByOrNull { it.updatedAtMillis } ?: return null
     if (!isFinished(latest)) return latest.episodeId
-    return episodes.findNeighborEpisode(latest.episodeId, offset = 1)?.episodeId?.takeIf { canPlay(it) }
+    val next = episodes.findNeighborEpisode(latest.episodeId, offset = 1) ?: return null
+    val isWatchedElsewhere = next.collectionType.isDoneOrDropped() && next.episodeId !in histories
+    return next.episodeId.takeIf { !isWatchedElsewhere && canPlay(it) }
 }
 
 /** 根据收藏进度决定要播放的剧集. */
