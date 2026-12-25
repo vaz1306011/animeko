@@ -47,6 +47,11 @@ final class EpisodePlayerModel {
     private var skipper: TvOpEdSkipper?
     @ObservationIgnored
     private var skipTimeout: Task<Void, Never>?
+    /// 条目封面的 JPEG 数据
+    @ObservationIgnored
+    private var artwork: Data?
+    @ObservationIgnored
+    private var artworkTask: Task<Void, Never>?
     @ObservationIgnored
     private var status = TvPlaybackStatus.idle
     @ObservationIgnored
@@ -98,6 +103,9 @@ final class EpisodePlayerModel {
         skipper?.close()
         skipper = nil
         dismissSkip()
+        artworkTask?.cancel()
+        artworkTask = nil
+        artwork = nil
         // 播放器由 TvEpisodePlayback 关闭
         playback?.close()
         playback = nil
@@ -168,6 +176,7 @@ final class EpisodePlayerModel {
             observeOpEd(episodeID: state.episodeId)
         }
         updateMetadata(state)
+        loadArtwork(state.subjectImageUrl)
     }
 
     private func update(_ snapshot: TvPlaybackSnapshot) {
@@ -184,9 +193,39 @@ final class EpisodePlayerModel {
         if let state { updateMetadata(state) }
     }
 
-    /// 系统播放界面显示的标题
+    /// 加载条目封面, 供系统播放界面和 iPhone 的遥控器显示. 播放期间条目不变, 因此只加载一次.
+    private func loadArtwork(_ url: String) {
+        guard artwork == nil, artworkTask == nil, let url = URL(string: url) else { return }
+        artworkTask = Task { [weak self] in
+            for attempt in 0..<3 {
+                do {
+                    try await Task.sleep(for: .seconds(attempt * 5))
+                    let (data, _) = try await URLSession.shared.data(from: url)
+                    // 图片可能是系统不支持显示的格式, 并且可能很大
+                    guard let image = UIImage(data: data),
+                          let thumbnail = await image.byPreparingThumbnail(ofSize: image.size.fitting(600)),
+                          let jpeg = thumbnail.jpegData(compressionQuality: 0.85) else {
+                        logger.error("artwork cannot be decoded")
+                        return
+                    }
+                    guard !Task.isCancelled, let self else { return }
+                    artwork = jpeg
+                    if let state { updateMetadata(state) }
+                    return
+                } catch {
+                    if Task.isCancelled { return }
+                    logger.error("artwork failed: \(error, privacy: .public)")
+                }
+            }
+        }
+    }
+
+    /// 系统播放界面显示的标题和封面
     private func updateMetadata(_ state: TvEpisodePlaybackState) {
-        guard let item = avPlayer?.currentItem, item.externalMetadata.isEmpty, !state.subjectName.isEmpty else { return }
+        guard let item = avPlayer?.currentItem, !state.subjectName.isEmpty else { return }
+        // 已经设置过文字, 并且没有新加载完成的封面
+        let hasArtwork = item.externalMetadata.contains { $0.identifier == .commonIdentifierArtwork }
+        guard item.externalMetadata.isEmpty || (artwork != nil && !hasArtwork) else { return }
         func metadata(_ identifier: AVMetadataIdentifier, _ value: String) -> AVMetadataItem {
             let item = AVMutableMetadataItem()
             item.identifier = identifier
@@ -194,10 +233,22 @@ final class EpisodePlayerModel {
             item.extendedLanguageTag = "und"
             return item
         }
-        item.externalMetadata = [
+        var items = [
             metadata(.commonIdentifierTitle, state.subjectName),
             metadata(.iTunesMetadataTrackSubTitle, state.episodeTitle),
+            // iPhone 的锁定屏幕和遥控器不显示副标题, 而是显示艺术家
+            metadata(.commonIdentifierArtist, state.episodeTitle),
         ]
+        if !state.summary.isEmpty { items.append(metadata(.commonIdentifierDescription, state.summary)) }
+        if let artwork {
+            let item = AVMutableMetadataItem()
+            item.identifier = .commonIdentifierArtwork
+            item.value = artwork as NSData
+            item.dataType = kCMMetadataBaseDataType_JPEG as String
+            item.extendedLanguageTag = "und"
+            items.append(item)
+        }
+        item.externalMetadata = items
     }
 
     private func observeOpEd(episodeID: Int32) {
@@ -233,6 +284,14 @@ final class EpisodePlayerModel {
                 }
             }
         )
+    }
+}
+
+private extension CGSize {
+    /// 按比例缩小, 使长边不超过 `length`
+    func fitting(_ length: CGFloat) -> CGSize {
+        let scale = min(1, length / max(width, height, 1))
+        return CGSize(width: width * scale, height: height * scale)
     }
 }
 

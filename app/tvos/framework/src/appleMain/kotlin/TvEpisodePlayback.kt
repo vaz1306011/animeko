@@ -101,9 +101,13 @@ class TvMediaOption(
 class TvEpisodePlaybackState(
     val episodeId: Int,
     val subjectName: String,
+    /** 条目封面. 还没有加载到时为空 */
+    val subjectImageUrl: String,
     /** 例如 `03` */
     val episodeSort: String,
     val episodeName: String,
+    /** 剧集简介. 剧集没有简介时为条目简介 */
+    val summary: String,
     val videoState: TvVideoState,
     val options: List<TvMediaOption>,
     /** 没有选择时为 `null` */
@@ -330,8 +334,10 @@ class TvEpisodePlayback(
     ) = TvEpisodePlaybackState(
         episodeId = episodeId,
         subjectName = info?.subjectInfo?.displayName.orEmpty(),
+        subjectImageUrl = info?.subjectInfo?.imageLarge.orEmpty(),
         episodeSort = info?.episodeInfo?.sort?.toString().orEmpty(),
         episodeName = info?.episodeInfo?.displayName.orEmpty(),
+        summary = info?.run { episodeInfo.desc.ifBlank { subjectInfo.summary } }.orEmpty().trim(),
         videoState = when {
             info == null -> if (error != null) TvVideoState.EPISODE_ERROR else TvVideoState.LOADING_EPISODE
             media.selectedId == null ->
