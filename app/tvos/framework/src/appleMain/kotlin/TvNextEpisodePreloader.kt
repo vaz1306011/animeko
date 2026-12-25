@@ -105,6 +105,6 @@ internal class TvNextEpisodePreloader(
         private val START_DELAY = 20.seconds
 
         /** 早于通常的片尾, 使跳过片尾时也已经准备好 */
-        private val BEFORE_END = 3.minutes
+        private val BEFORE_END = 5.minutes
     }
 }
