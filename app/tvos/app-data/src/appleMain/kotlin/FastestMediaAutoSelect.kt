@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.joinAll
@@ -32,6 +33,7 @@ import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 import me.him188.ani.app.data.models.episode.EpisodeInfo
 import me.him188.ani.app.data.models.preference.MediaPreference.Companion.ANY_FILTER
+import me.him188.ani.app.data.models.preference.MediaSelectorSettings
 import me.him188.ani.app.data.repository.media.EpisodePreferencesRepository
 import me.him188.ani.app.data.repository.player.EpisodePlayHistoryRepository
 import me.him188.ani.app.domain.media.fetch.MediaFetchSession
@@ -48,6 +50,7 @@ import me.him188.ani.datasources.api.source.MediaSourceKind
 import me.him188.ani.utils.logging.info
 import me.him188.ani.utils.logging.logger
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
 
@@ -119,9 +122,16 @@ class FastestMediaAutoSelectUseCase(
     /** 本轮的上一次选择 */
     private val previousSelection = MutableStateFlow<Previous?>(null)
 
-    /** 开始新的一轮播放, 不再沿用之前播放的数据源. */
+    private class Preloaded(val playback: PreparedPlayback) {
+        val time = TimeSource.Monotonic.markNow()
+    }
+
+    private val preloaded = MutableStateFlow<Preloaded?>(null)
+
+    /** 开始新的一轮播放, 不再沿用之前播放的数据源. 结束播放时也需要调用, 以释放准备好的资源. */
     fun startRound() {
         previousSelection.value = null
+        preloaded.getAndUpdate { null }?.playback?.close()
         preparation.clear()
     }
 
@@ -134,33 +144,16 @@ class FastestMediaAutoSelectUseCase(
 
         val start = TimeSource.Monotonic.markNow()
         val settings = getSettings().first()
-        val request = session.request.first()
-        val manual = request.subjectId.toIntOrNull()?.let { manualSources.flow(it).first() }
-        if (manual != null && settings.autoEnableLastSelected) {
-            session.mediaSourceResults.firstOrNull { it.mediaSourceId == manual.mediaSourceId }?.enable()
-        }
-
+        val manual = getManualSource(session)
         val unresolvable = MutableStateFlow(emptySet<String>())
-        val race = MediaRace(
-            preferred = listOfNotNull(
-                manual?.let { PreferredChannel(it, FUZZY_MATCH_AFTER) },
-                previous?.let {
-                    val wait = settings.fastSelectWebLowTierToleranceDuration.coerceAtLeast(MIN_PREVIOUS_SOURCE_WAIT)
-                    PreferredChannel(it, wait)
-                },
-            ).distinctBy { it.channel.mediaSourceId },
-            includeOthers = settings.fastSelectWebKind,
-            timeout = FUZZY_MATCH_AFTER,
-        ) { media, episode ->
+        val result = race(session, mediaSelector, settings, manual, previous) { media, episode ->
             try {
-                val startPosition = playHistory.getResumePositionMillisByEpisodeId(episode.episodeId) ?: 0
-                preparation.prepare(media, episode.toEpisodeMetadata(), startPosition)
+                takePreloaded(media) ?: prepare(media, episode)
             } catch (_: PreparedPlayback.UnresolvableException) {
                 unresolvable.update { it + media.mediaId }
                 null
             }
         }
-        val result = race.run(mediaSelector.autoSelectSnapshots(sourceSnapshots(session)), mediaSelector.selected)
         val tiers = getSourceTiers().first()
         return when (result) {
             is MediaRace.Result.Won -> {
@@ -203,6 +196,69 @@ class FastestMediaAutoSelectUseCase(
         }
     }
 
+    /**
+     * 按相同的规则为 [mediaSelector] 的剧集选择并准备资源, 但不写入选择. 之后为该剧集选源时直接使用.
+     *
+     * 只保留最近一次的结果.
+     */
+    suspend fun preload(session: MediaFetchSession, mediaSelector: MediaSelector) {
+        val result = race(
+            session, mediaSelector, getSettings().first(), getManualSource(session), previousSelection.value?.channel,
+        ) { media, episode ->
+            // 不使用之前预载的结果, 因为再次预载是为了更新视频地址
+            try {
+                prepare(media, episode)
+            } catch (_: PreparedPlayback.UnresolvableException) {
+                null
+            }
+        }
+        if (result !is MediaRace.Result.Won) return
+        preloaded.getAndUpdate { Preloaded(result.playback) }?.playback?.close()
+        logger.info { "Preloading: source=${result.playback.media.mediaSourceId}, media=${result.playback.media.mediaId}" }
+        result.playback.preload()
+    }
+
+    private suspend fun getManualSource(session: MediaFetchSession): SourceChannel? =
+        session.request.first().subjectId.toIntOrNull()?.let { manualSources.flow(it).first() }
+
+    private suspend fun race(
+        session: MediaFetchSession,
+        mediaSelector: MediaSelector,
+        settings: MediaSelectorSettings,
+        manual: SourceChannel?,
+        previous: SourceChannel?,
+        prepare: suspend (Media, EpisodeInfo) -> PreparedPlayback?,
+    ): MediaRace.Result<PreparedPlayback> {
+        if (manual != null && settings.autoEnableLastSelected) {
+            session.mediaSourceResults.firstOrNull { it.mediaSourceId == manual.mediaSourceId }?.enable()
+        }
+        return MediaRace(
+            preferred = listOfNotNull(
+                manual?.let { PreferredChannel(it, FUZZY_MATCH_AFTER) },
+                previous?.let {
+                    val wait = settings.fastSelectWebLowTierToleranceDuration.coerceAtLeast(MIN_PREVIOUS_SOURCE_WAIT)
+                    PreferredChannel(it, wait)
+                },
+            ).distinctBy { it.channel.mediaSourceId },
+            includeOthers = settings.fastSelectWebKind,
+            timeout = FUZZY_MATCH_AFTER,
+            prepare = prepare,
+        ).run(mediaSelector.autoSelectSnapshots(sourceSnapshots(session)), mediaSelector.selected)
+    }
+
+    private suspend fun prepare(media: Media, episode: EpisodeInfo): PreparedPlayback? {
+        val startPosition = playHistory.getResumePositionMillisByEpisodeId(episode.episodeId) ?: 0
+        return preparation.prepare(media, episode.toEpisodeMetadata(), startPosition)
+    }
+
+    private fun takePreloaded(media: Media): PreparedPlayback? {
+        val current = preloaded.value?.takeIf { it.playback.media.mediaId == media.mediaId } ?: return null
+        if (!preloaded.compareAndSet(current, null)) return null
+        if (current.time.elapsedNow() < PRELOAD_EXPIRY) return current.playback
+        current.playback.close()
+        return null
+    }
+
     private fun sourceSnapshots(session: MediaFetchSession): Flow<List<MediaSourceSelectionSnapshot>> {
         if (session.mediaSourceResults.isEmpty()) return flowOf(emptyList())
         return combine(
@@ -226,6 +282,9 @@ class FastestMediaAutoSelectUseCase(
         /** 与上游相同, 超过此时间后允许模糊匹配 */
         private val FUZZY_MATCH_AFTER = 15.seconds
         private val MIN_PREVIOUS_SOURCE_WAIT = 3.seconds
+
+        /** 视频地址可能有时效 */
+        private val PRELOAD_EXPIRY = 20.minutes
     }
 }
 

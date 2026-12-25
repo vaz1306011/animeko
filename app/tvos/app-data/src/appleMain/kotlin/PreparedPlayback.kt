@@ -28,6 +28,7 @@ import me.him188.ani.app.domain.foundation.get
 import me.him188.ani.app.domain.media.hls.HlsPlaybackOptions
 import me.him188.ani.app.domain.media.hls.HlsPlaybackPreparer
 import me.him188.ani.app.domain.media.hls.HlsPlaybackPreparerResult
+import me.him188.ani.app.domain.media.hls.PreloadableSession
 import me.him188.ani.app.domain.media.player.data.MediaDataProvider
 import me.him188.ani.app.domain.mediasource.MediaSourceTags
 import me.him188.ani.app.domain.mediasource.instance.GetMediaSourceInstancesUseCase
@@ -45,6 +46,7 @@ class PreparedPlayback internal constructor(
     val media: Media,
     internal val provider: MediaDataProvider<MediaData>,
     internal val video: Video?,
+    private val startPositionMillis: Long,
 ) : AutoCloseable {
     internal class Video(
         val source: UriMediaData,
@@ -55,8 +57,24 @@ class PreparedPlayback internal constructor(
     /** 解析失败的原因是资源本身, 换一种方式选择也无法播放 */
     class UnresolvableException(cause: Throwable?) : Exception(cause)
 
+    /** 提前下载开头的一段视频. 失败时不影响播放. */
+    suspend fun preload() {
+        val session = video?.result?.session as? PreloadableSession ?: return
+        try {
+            session.preload(startPositionMillis)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.warn { "Failed to preload ${media.mediaId}: $e" }
+        }
+    }
+
     override fun close() {
         video?.result?.session?.close()
+    }
+
+    private companion object {
+        private val logger = logger<PreparedPlayback>()
     }
 }
 
@@ -92,14 +110,14 @@ class PlaybackPreparation(
             throw PreparedPlayback.UnresolvableException(e)
         }
         // 其他类型的资源打开时可能有副作用
-        if (provider !is HttpStreamingMediaDataProvider) return PreparedPlayback(media, provider, null)
+        if (provider !is HttpStreamingMediaDataProvider) return PreparedPlayback(media, provider, null, startPositionMillis)
 
         val data = coroutineScope { provider.open(this) }
         val options = createOptions(media.mediaSourceId)
         val result = preparerDelegate.prepare(data, options, startPositionMillis.takeIf { it > 0 })
         // 准备失败时没有 session, 但也可能只是不需要代理
         if (result.session == null && !isAvailable(data)) return null
-        return PreparedPlayback(media, provider, PreparedPlayback.Video(data, options, result))
+        return PreparedPlayback(media, provider, PreparedPlayback.Video(data, options, result), startPositionMillis)
     }
 
     /** 供接下来播放 [playback] 的资源时使用. */
