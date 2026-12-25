@@ -64,6 +64,10 @@ xcrun simctl spawn booted log stream --predicate 'subsystem == "org.openani.anim
 
 简繁转换需要的 sokkuri 词典没有打包进 App，因此目前总是显示原文。
 
+## 图标
+
+`Assets.xcassets` 中的图标由 `app/android/src/tv/res/drawable/tv_banner.xml` 的图案生成，分为背景、圆形和文字三层，以支持 tvOS 的视差效果。
+
 ## 合并上游更新
 
 合并后运行上面的编译检查。可能需要处理的情况：

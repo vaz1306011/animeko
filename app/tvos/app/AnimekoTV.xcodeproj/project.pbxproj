@@ -179,6 +179,7 @@
 					"-framework",
 					AnimekoKit,
 				);
+				ASSETCATALOG_COMPILER_APPICON_NAME = "App Icon & Top Shelf Image";
 				PRODUCT_BUNDLE_IDENTIFIER = org.openani.animeko.tvos;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_VERSION = 5.0;
@@ -203,6 +204,7 @@
 					"-framework",
 					AnimekoKit,
 				);
+				ASSETCATALOG_COMPILER_APPICON_NAME = "App Icon & Top Shelf Image";
 				PRODUCT_BUNDLE_IDENTIFIER = org.openani.animeko.tvos;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_VERSION = 5.0;
