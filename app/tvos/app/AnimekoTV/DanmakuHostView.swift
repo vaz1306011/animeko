@@ -8,12 +8,13 @@
  */
 
 import AnimekoKit
+import AVFoundation
 import UIKit
 
 /// 绘制弹幕的图层. 放置规则与上游 Compose 版的 DanmakuHost 相同:
 /// 同一轨道内的弹幕不会重叠, 没有空闲轨道时丢弃新弹幕.
 ///
-/// 弹幕位置是 `clock` 的纯函数, `clock` 只在播放时前进, 因此暂停时弹幕静止.
+/// 弹幕位置是 `clock` 的纯函数, `clock` 只在播放时前进, 因此暂停和缓冲时弹幕静止.
 final class DanmakuHostView: UIView {
     private struct Item {
         let danmaku: TvDanmaku
@@ -27,6 +28,15 @@ final class DanmakuHostView: UIView {
         let speed: CGFloat
     }
 
+    /// 决定弹幕图片内容的所有参数
+    private struct ImageKey: Hashable {
+        let text: String
+        let rgb: Int32
+        let font: UIFont
+        let strokeWidth: CGFloat
+        let scale: CGFloat
+    }
+
     private static let fixedDuration: TimeInterval = 5
     /// 每增长到基准宽度的 2 倍, 速度乘以此倍率
     private static let speedMultiplier: CGFloat = 1.14
@@ -36,6 +46,10 @@ final class DanmakuHostView: UIView {
     private var font = UIFont.systemFont(ofSize: 36, weight: .semibold)
     private var trackHeight: CGFloat = 44
     private var baseTextWidth: CGFloat = 144
+
+    /// 跳转前后的屏幕上有许多相同的弹幕, 缓存宽度和图片以避免重复计算
+    private var textSizes: [String: CGSize] = [:]
+    private let images = ImageCache()
 
     private var floatingTracks: [[Item]] = []
     private var topTracks: [Item?] = []
@@ -49,6 +63,10 @@ final class DanmakuHostView: UIView {
     private var clock: TimeInterval = 0
     private var displayLink: CADisplayLink?
 
+    /// 弹幕所在的视频. 没有视频时, 弹幕只由 `isPlaying` 控制
+    weak var player: AVPlayer?
+
+    /// 播放器在缓冲时也可能是播放状态, 因此还需要检查 `isVideoMoving`
     var isPlaying = false {
         didSet { displayLink?.isPaused = !isPlaying }
     }
@@ -125,6 +143,7 @@ final class DanmakuHostView: UIView {
         }
         let fixed = (topTracks + bottomTracks).compactMap { $0 }
         clear()
+        textSizes = [:]
         font = .systemFont(ofSize: CGFloat(config.fontSize) * unit, weight: UIFont.Weight(cssWeight: config.fontWeight))
         let baseSize = NSAttributedString(string: "哈哈哈哈", attributes: [.font: font]).size()
         baseTextWidth = baseSize.width
@@ -174,7 +193,15 @@ final class DanmakuHostView: UIView {
     }
 
     private func textWidth(_ danmaku: TvDanmaku) -> CGFloat {
-        NSAttributedString(string: danmaku.text, attributes: [.font: font]).size().width
+        textSize(danmaku.text).width
+    }
+
+    private func textSize(_ text: String) -> CGSize {
+        if let size = textSizes[text] { return size }
+        if textSizes.count >= 1000 { textSizes = [:] }
+        let size = NSAttributedString(string: text, attributes: [.font: font]).size()
+        textSizes[text] = size
+        return size
     }
 
     private func placeFloating(
@@ -236,50 +263,101 @@ final class DanmakuHostView: UIView {
 
     // MARK: - 绘制
 
+    /// 设置图层的尺寸和位置. 图片在后台绘制, 完成后才显示, 因此跳转时填充整个屏幕也不会阻塞主线程.
     private func render(_ danmaku: TvDanmaku, config: TvDanmakuConfig, into target: CALayer, y: CGFloat) {
-        let rgb = config.enableColor ? danmaku.color : 0xFFFFFF
-        let color = UIColor(
-            red: CGFloat((rgb >> 16) & 0xFF) / 255,
-            green: CGFloat((rgb >> 8) & 0xFF) / 255,
-            blue: CGFloat(rgb & 0xFF) / 255,
-            alpha: 1
-        )
         // 描边宽度以 1920pt 宽的屏幕为基准
         let strokeWidth = CGFloat(config.strokeWidth) * unit / 2
-        // strokeWidth 属性是字号的百分比, 正数表示只描边
-        let border = NSAttributedString(string: danmaku.text, attributes: [
-            .font: font,
-            .strokeColor: UIColor.black,
-            .strokeWidth: strokeWidth / font.pointSize * 100,
-        ])
-        let text = NSAttributedString(string: danmaku.text, attributes: [.font: font, .foregroundColor: color])
-
-        let inset = strokeWidth / 2
-        let textSize = text.size()
-        let size = CGSize(width: ceil(textSize.width) + inset * 2, height: ceil(textSize.height) + inset * 2)
-        let format = UIGraphicsImageRendererFormat(for: traitCollection)
-        format.opaque = false
-        let image = UIGraphicsImageRenderer(size: size, format: format).image { context in
-            context.cgContext.setLineJoin(.round)
-            let origin = CGPoint(x: inset, y: inset)
-            border.draw(at: origin)
-            text.draw(at: origin)
-        }
+        let textSize = textSize(danmaku.text)
+        let size = CGSize(width: ceil(textSize.width) + strokeWidth, height: ceil(textSize.height) + strokeWidth)
+        let key = ImageKey(
+            text: danmaku.text, rgb: config.enableColor ? danmaku.color : 0xFFFFFF, font: font,
+            strokeWidth: strokeWidth, scale: max(traitCollection.displayScale, 1)
+        )
 
         target.anchorPoint = .zero
         target.bounds = CGRect(origin: .zero, size: size)
-        target.contents = image.cgImage
-        target.contentsScale = image.scale
+        target.contentsScale = key.scale
         // 位置每帧更新, 不需要隐式动画
         target.actions = ["position": NSNull(), "contents": NSNull(), "bounds": NSNull(), "onOrderIn": NSNull()]
         target.position.y = y
         layer.addSublayer(target)
+        images.load(key, size: size, into: target)
+    }
+
+    /// 在后台绘制弹幕图片, 并缓存最近使用的图片. 只能在主线程使用.
+    private final class ImageCache {
+        private final class Key: NSObject {
+            let value: ImageKey
+            init(_ value: ImageKey) { self.value = value }
+            override var hash: Int { value.hashValue }
+            override func isEqual(_ object: Any?) -> Bool { (object as? Key)?.value == value }
+        }
+
+        private let cache = NSCache<Key, CGImage>()
+        private let queue = DispatchQueue(label: "org.openani.animeko.tvos.danmaku", qos: .userInitiated)
+
+        init() { cache.totalCostLimit = 32 * 1024 * 1024 }
+
+        func load(_ value: ImageKey, size: CGSize, into target: CALayer) {
+            let key = Key(value)
+            if let image = cache.object(forKey: key) {
+                target.contents = image
+                return
+            }
+            queue.async { [cache, weak target] in
+                // 连续跳转时, 已经移除的弹幕不需要绘制
+                guard target?.superlayer != nil else { return }
+                let image: CGImage
+                if let cached = cache.object(forKey: key) {
+                    image = cached
+                } else {
+                    guard let drawn = Self.draw(value, size: size) else { return }
+                    cache.setObject(drawn, forKey: key, cost: drawn.bytesPerRow * drawn.height)
+                    image = drawn
+                }
+                DispatchQueue.main.async { target?.contents = image }
+            }
+        }
+
+        private static func draw(_ key: ImageKey, size: CGSize) -> CGImage? {
+            let color = UIColor(
+                red: CGFloat((key.rgb >> 16) & 0xFF) / 255,
+                green: CGFloat((key.rgb >> 8) & 0xFF) / 255,
+                blue: CGFloat(key.rgb & 0xFF) / 255,
+                alpha: 1
+            )
+            // strokeWidth 属性是字号的百分比, 正数表示只描边
+            let border = NSAttributedString(string: key.text, attributes: [
+                .font: key.font,
+                .strokeColor: UIColor.black,
+                .strokeWidth: key.strokeWidth / key.font.pointSize * 100,
+            ])
+            let text = NSAttributedString(string: key.text, attributes: [.font: key.font, .foregroundColor: color])
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = key.scale
+            format.opaque = false
+            return UIGraphicsImageRenderer(size: size, format: format).image { context in
+                context.cgContext.setLineJoin(.round)
+                let origin = CGPoint(x: key.strokeWidth / 2, y: key.strokeWidth / 2)
+                border.draw(at: origin)
+                text.draw(at: origin)
+            }.cgImage
+        }
     }
 
     @objc private func tick(_ link: CADisplayLink) {
+        guard isVideoMoving else { return }
+        isHidden = false
         // 限制单帧步长, 避免卡顿后弹幕瞬移
         clock += min(link.targetTimestamp - link.timestamp, 0.1)
         updatePositions()
+    }
+
+    /// 视频的时间是否正在前进
+    private var isVideoMoving: Bool {
+        guard let player else { return true }
+        guard let timebase = player.currentItem?.timebase else { return false }
+        return CMTimebaseGetRate(timebase) > 0
     }
 
     private func updatePositions() {

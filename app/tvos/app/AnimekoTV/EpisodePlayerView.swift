@@ -22,6 +22,14 @@ final class EpisodePlayerModel {
     private(set) var speedOptions: [Float] = []
     /// 没有可以播放的下一集时为 `nil`
     private(set) var nextEpisodeID: Int32?
+    /// 通过「下一集」切换到的剧集. 视频就绪或没有资源时为 `nil`, 换源重试期间保留
+    private var skipTargetID: Int32?
+    var isSkippingEpisodes: Bool { skipTargetID != nil }
+    /// 切换后还没有查到新的下一集时, 又按下「下一集」的次数
+    @ObservationIgnored
+    private var pendingSkips = 0
+    /// 连续按「下一集」时, 查询新的下一集期间也保留按钮, 否则焦点会移到其他按钮上
+    var isNextEpisodeButtonVisible: Bool { nextEpisodeID != nil || isSkippingEpisodes }
     /// 正在提示跳过的片头或片尾
     private(set) var skipSegment: TvSkipSegment? { didSet { restartSkipTimeout() } }
     var isTransportBarVisible = false {
@@ -47,6 +55,11 @@ final class EpisodePlayerModel {
     private var skipper: TvOpEdSkipper?
     @ObservationIgnored
     private var skipTimeout: Task<Void, Never>?
+    /// 条目封面的 JPEG 数据
+    @ObservationIgnored
+    private var artwork: Data?
+    @ObservationIgnored
+    private var artworkTask: Task<Void, Never>?
     @ObservationIgnored
     private var status = TvPlaybackStatus.idle
     @ObservationIgnored
@@ -71,6 +84,7 @@ final class EpisodePlayerModel {
             }
         )
         self.player = player
+        danmakuView.player = player.avPlayer
         playback = TvEpisodePlayback(
             application: application, player: player, subjectId: route.subjectID, episodeId: route.episodeID,
             onState: { [weak self] state in
@@ -83,7 +97,7 @@ final class EpisodePlayerModel {
                 }
             },
             onNextEpisode: { [weak self] episodeID in
-                MainActor.assumeIsolated { self?.nextEpisodeID = episodeID?.int32Value }
+                MainActor.assumeIsolated { self?.updateNextEpisode(episodeID?.int32Value) }
             }
         )
     }
@@ -97,6 +111,9 @@ final class EpisodePlayerModel {
         skipper?.close()
         skipper = nil
         dismissSkip()
+        artworkTask?.cancel()
+        artworkTask = nil
+        artwork = nil
         // 播放器由 TvEpisodePlayback 关闭
         playback?.close()
         playback = nil
@@ -105,13 +122,33 @@ final class EpisodePlayerModel {
 
     func select(_ option: TvMediaOption) { playback?.selectOption(option: option) }
 
-    func switchEpisode(_ episodeID: Int32) { playback?.switchEpisode(episodeId: episodeID) }
+    func switchEpisode(_ episodeID: Int32) {
+        skipTargetID = nil
+        pendingSkips = 0
+        playback?.switchEpisode(episodeId: episodeID)
+    }
 
     func playNextEpisode() {
-        if let nextEpisodeID { switchEpisode(nextEpisodeID) }
+        guard let episodeID = nextEpisodeID else {
+            if isSkippingEpisodes { pendingSkips += 1 }
+            return
+        }
+        // 切换完成前再次按下时, 不重复切换到同一集
+        nextEpisodeID = nil
+        let pendingSkips = pendingSkips
+        switchEpisode(episodeID)
+        self.pendingSkips = pendingSkips
+        skipTargetID = episodeID
     }
 
     func restart() { playback?.restart() }
+
+    private func updateNextEpisode(_ episodeID: Int32?) {
+        nextEpisodeID = episodeID
+        guard episodeID != nil, pendingSkips > 0 else { return }
+        pendingSkips -= 1
+        playNextEpisode()
+    }
 
     func selectSpeed(_ speed: Float) { playback?.selectSpeed(speed: speed) }
 
@@ -160,6 +197,12 @@ final class EpisodePlayerModel {
             source \(state.selectedOption?.sourceName ?? "-", privacy: .public)
             """)
         }
+        // 按下按钮后可能还会收到上一集的状态
+        if state.episodeId == skipTargetID,
+           [.loaded, .noMedia, .episodeError].contains(state.videoState) {
+            skipTargetID = nil
+            pendingSkips = 0
+        }
         self.state = state
         if danmakuEpisodeID != state.episodeId {
             danmakuEpisodeID = state.episodeId
@@ -167,12 +210,15 @@ final class EpisodePlayerModel {
             observeOpEd(episodeID: state.episodeId)
         }
         updateMetadata(state)
+        loadArtwork(state.subjectImageUrl)
     }
 
     private func update(_ snapshot: TvPlaybackSnapshot) {
         guard status != snapshot.status else { return }
         status = snapshot.status
         danmakuView.isPlaying = status == .playing
+        // 加载新视频时先隐藏弹幕, 画面开始播放后由 DanmakuHostView 显示
+        if status == .opening { danmakuView.isHidden = true }
         logger.notice("status: \(snapshot.status.name, privacy: .public) at \(snapshot.positionMillis) ms")
         if let error = snapshot.errorMessage {
             logger.error("player error: \(error, privacy: .public)")
@@ -181,9 +227,39 @@ final class EpisodePlayerModel {
         if let state { updateMetadata(state) }
     }
 
-    /// 系统播放界面显示的标题
+    /// 加载条目封面, 供系统播放界面和 iPhone 的遥控器显示. 播放期间条目不变, 因此只加载一次.
+    private func loadArtwork(_ url: String) {
+        guard artwork == nil, artworkTask == nil, let url = URL(string: url) else { return }
+        artworkTask = Task { [weak self] in
+            for attempt in 0..<3 {
+                do {
+                    try await Task.sleep(for: .seconds(attempt * 5))
+                    let (data, _) = try await URLSession.shared.data(from: url)
+                    // 图片可能是系统不支持显示的格式, 并且可能很大
+                    guard let image = UIImage(data: data),
+                          let thumbnail = await image.byPreparingThumbnail(ofSize: image.size.fitting(600)),
+                          let jpeg = thumbnail.jpegData(compressionQuality: 0.85) else {
+                        logger.error("artwork cannot be decoded")
+                        return
+                    }
+                    guard !Task.isCancelled, let self else { return }
+                    artwork = jpeg
+                    if let state { updateMetadata(state) }
+                    return
+                } catch {
+                    if Task.isCancelled { return }
+                    logger.error("artwork failed: \(error, privacy: .public)")
+                }
+            }
+        }
+    }
+
+    /// 系统播放界面显示的标题和封面
     private func updateMetadata(_ state: TvEpisodePlaybackState) {
-        guard let item = avPlayer?.currentItem, item.externalMetadata.isEmpty, !state.subjectName.isEmpty else { return }
+        guard let item = avPlayer?.currentItem, !state.subjectName.isEmpty else { return }
+        // 已经设置过文字, 并且没有新加载完成的封面
+        let hasArtwork = item.externalMetadata.contains { $0.identifier == .commonIdentifierArtwork }
+        guard item.externalMetadata.isEmpty || (artwork != nil && !hasArtwork) else { return }
         func metadata(_ identifier: AVMetadataIdentifier, _ value: String) -> AVMetadataItem {
             let item = AVMutableMetadataItem()
             item.identifier = identifier
@@ -191,10 +267,22 @@ final class EpisodePlayerModel {
             item.extendedLanguageTag = "und"
             return item
         }
-        item.externalMetadata = [
+        var items = [
             metadata(.commonIdentifierTitle, state.subjectName),
             metadata(.iTunesMetadataTrackSubTitle, state.episodeTitle),
+            // iPhone 的锁定屏幕和遥控器不显示副标题, 而是显示艺术家
+            metadata(.commonIdentifierArtist, state.episodeTitle),
         ]
+        if !state.summary.isEmpty { items.append(metadata(.commonIdentifierDescription, state.summary)) }
+        if let artwork {
+            let item = AVMutableMetadataItem()
+            item.identifier = .commonIdentifierArtwork
+            item.value = artwork as NSData
+            item.dataType = kCMMetadataBaseDataType_JPEG as String
+            item.extendedLanguageTag = "und"
+            items.append(item)
+        }
+        item.externalMetadata = items
     }
 
     private func observeOpEd(episodeID: Int32) {
@@ -233,6 +321,14 @@ final class EpisodePlayerModel {
     }
 }
 
+private extension CGSize {
+    /// 按比例缩小, 使长边不超过 `length`
+    func fitting(_ length: CGFloat) -> CGSize {
+        let scale = min(1, length / max(width, height, 1))
+        return CGSize(width: width * scale, height: height * scale)
+    }
+}
+
 private extension TvEpisodePlaybackState {
     var selectedOption: TvMediaOption? { options.first { $0.id == selectedOptionId } }
 
@@ -255,6 +351,7 @@ struct EpisodePlayerView: View {
 
     @State private var model = EpisodePlayerModel()
     @State private var picker: Picker?
+    @FocusState private var isNextEpisodeFocused: Bool
 
     var body: some View {
         ZStack {
@@ -273,7 +370,7 @@ struct EpisodePlayerView: View {
                     selectSource: { picker = .source },
                     selectEpisode: episodes.isEmpty ? nil : { picker = .episode },
                     restart: model.restart,
-                    hasNextEpisode: model.nextEpisodeID != nil,
+                    hasNextEpisode: model.isNextEpisodeButtonVisible,
                     playNextEpisode: model.playNextEpisode
                 )
                 .ignoresSafeArea()
@@ -309,12 +406,28 @@ struct EpisodePlayerView: View {
                 if model.state?.options.isEmpty == false {
                     Button("选择数据源") { picker = .source }
                 }
+                if isNextEpisodeButtonVisible {
+                    Button("下一集", action: model.playNextEpisode)
+                        .focused($isNextEpisodeFocused)
+                        // 按「下一集」后保持焦点, 可以连续按多次来跳过几集
+                        .onAppear { if model.isSkippingEpisodes { isNextEpisodeFocused = true } }
+                }
             }
         }
         .foregroundStyle(.white)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        // 没有按钮时也需要焦点, 否则遥控器的返回键会退出 App
-        .focusable(!isFailed && model.state?.options.isEmpty != false)
+        .background {
+            // 没有按钮时也需要焦点, 否则遥控器的返回键会退出 App.
+            // 不能是按钮的上层视图, 否则按钮出现后焦点会丢失, 而不是移到按钮上
+            if !isFailed, model.state?.options.isEmpty != false, !isNextEpisodeButtonVisible {
+                Color.clear.focusable()
+            }
+        }
+    }
+
+    /// 首次加载时不显示, 否则它会自动获得焦点, 多按一次播放就会误切换到下一集
+    private var isNextEpisodeButtonVisible: Bool {
+        isFailed ? model.nextEpisodeID != nil : model.isSkippingEpisodes
     }
 
     private var isFailed: Bool {
@@ -384,10 +497,8 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
         context.coordinator.speed = speed
         context.coordinator.speedOptions = speedOptions
         context.coordinator.hasNextEpisode = hasNextEpisode
-        let settings = UIHostingController(rootView: DanmakuSettingsPanel(model: danmakuSettings))
-        settings.title = "弹幕"
-        settings.preferredContentSize = CGSize(width: 0, height: DanmakuSettingsPanel.height)
-        controller.customInfoViewControllers = [settings]
+        controller.infoViewActions = infoViewActions
+        controller.customInfoViewControllers = [DanmakuSettingsPanelController(model: danmakuSettings)]
         if let overlay = controller.contentOverlayView {
             danmakuView.frame = overlay.bounds
             danmakuView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -400,12 +511,14 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {
         if controller.player !== player { controller.player = player }
         let coordinator = context.coordinator
-        if coordinator.speed != speed || coordinator.speedOptions != speedOptions
-            || coordinator.hasNextEpisode != hasNextEpisode {
+        if coordinator.speed != speed || coordinator.speedOptions != speedOptions {
             coordinator.speed = speed
             coordinator.speedOptions = speedOptions
-            coordinator.hasNextEpisode = hasNextEpisode
             controller.transportBarCustomMenuItems = menuItems
+        }
+        if coordinator.hasNextEpisode != hasNextEpisode {
+            coordinator.hasNextEpisode = hasNextEpisode
+            controller.infoViewActions = infoViewActions
         }
         coordinator.onTransportBarVisibilityChange = onTransportBarVisibilityChange
         guard coordinator.skipSegment != skipSegment else { return }
@@ -418,18 +531,25 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
         } ?? []
     }
 
-    private var menuItems: [UIMenuElement] {
-        var items: [UIMenuElement] = [
-            UIAction(title: "从头播放", image: UIImage(systemName: "arrow.counterclockwise")) { _ in restart() },
+    /// 「简介」面板中的按钮
+    private var infoViewActions: [UIAction] {
+        var actions = [
+            UIAction(title: "从头开始", image: UIImage(systemName: "play.fill")) { _ in restart() },
         ]
         if hasNextEpisode {
-            items.append(UIAction(title: "下一集", image: UIImage(systemName: "forward.end")) { _ in
+            actions.append(UIAction(title: "下一集", image: UIImage(systemName: "forward.end.fill")) { _ in
                 playNextEpisode()
             })
         }
-        items.append(UIAction(
-            title: "数据源", image: UIImage(systemName: "antenna.radiowaves.left.and.right")
-        ) { _ in selectSource() })
+        return actions
+    }
+
+    private var menuItems: [UIMenuElement] {
+        var items: [UIMenuElement] = [
+            UIAction(title: "数据源", image: UIImage(systemName: "antenna.radiowaves.left.and.right")) { _ in
+                selectSource()
+            },
+        ]
         if let selectEpisode {
             items.append(UIAction(title: "选集", image: UIImage(systemName: "list.bullet")) { _ in selectEpisode() })
         }
