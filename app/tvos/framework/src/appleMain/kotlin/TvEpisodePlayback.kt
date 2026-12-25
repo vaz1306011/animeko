@@ -16,6 +16,7 @@ import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
@@ -30,6 +31,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import me.him188.ani.app.data.models.episode.displayName
 import me.him188.ani.app.data.repository.subject.SubjectCollectionRepository
+import me.him188.ani.app.data.repository.user.SettingsRepository
 import me.him188.ani.app.domain.episode.EpisodeCompletionContext.isKnownCompleted
 import me.him188.ani.app.domain.episode.EpisodeFetchSelectPlayState
 import me.him188.ani.app.domain.episode.EpisodeSession
@@ -45,6 +47,7 @@ import me.him188.ani.app.domain.player.VideoLoadingState
 import me.him188.ani.app.domain.player.extension.AutoSelectExtension
 import me.him188.ani.app.domain.player.extension.MarkAsWatchedExtension
 import me.him188.ani.app.domain.player.extension.ObserveWebMediaSourcePreferenceExtension
+import me.him188.ani.app.domain.player.extension.PlaybackSpeedExtension
 import me.him188.ani.app.domain.player.extension.RememberPlayProgressExtension
 import me.him188.ani.app.domain.player.extension.SaveMediaPreferenceExtension
 import me.him188.ani.app.domain.player.extension.SwitchMediaOnPlayerErrorExtension
@@ -55,6 +58,7 @@ import me.him188.ani.utils.coroutines.childScope
 import me.him188.ani.utils.logging.logger
 import me.him188.ani.utils.logging.warn
 import org.openani.mediamp.MediaStatus
+import platform.AVFoundation.defaultRate
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
@@ -115,6 +119,7 @@ class TvEpisodePlaybackState(
  *
  * @param player 由此对象管理, [close] 时会一并关闭
  * @param onState 剧集, 加载状态或可选资源变化时调用
+ * @param onSpeed 倍速变化时调用, 参数为当前倍速和可以选择的倍速
  */
 class TvEpisodePlayback(
     private val application: TvApplication,
@@ -122,10 +127,19 @@ class TvEpisodePlayback(
     subjectId: Int,
     episodeId: Int,
     private val onState: (TvEpisodePlaybackState) -> Unit,
+    onSpeed: (Float, List<Float>) -> Unit,
 ) {
     private val koin = application.koin
     private val backgroundScope: CoroutineScope = application.scope.childScope()
     private val resolver = koin.get<MediaResolver>()
+
+    private val settings = koin.get<SettingsRepository>()
+
+    /** 本次播放中选择的倍速, 切换剧集后仍然有效 */
+    private val selectedSpeed = MutableStateFlow<Float?>(null)
+    private val speed: Flow<Float> = combine(settings.videoScaffoldConfig.flow, selectedSpeed) { config, selected ->
+        selected ?: config.playbackSpeed
+    }.distinctUntilChanged()
 
     private val playState = EpisodeFetchSelectPlayState(
         subjectId = subjectId,
@@ -133,6 +147,7 @@ class TvEpisodePlayback(
         player = player.mediampPlayer,
         backgroundScope = backgroundScope,
         extensions = listOf(
+            PlaybackSpeedExtension.Factory(speed),
             RememberPlayProgressExtension,
             MarkAsWatchedExtension,
             SwitchNextEpisodeExtension.Factory { findNextEpisode(subjectId, it) },
@@ -153,6 +168,13 @@ class TvEpisodePlayback(
             playState.onUIReady()
             @OptIn(ExperimentalCoroutinesApi::class)
             playState.episodeSessionFlow.flatMapLatest { observeState(it) }.collect { onState(it) }
+        }
+        backgroundScope.launch(Dispatchers.Main) {
+            speed.collect { speed ->
+                // 系统播放界面继续播放时使用 defaultRate
+                player.avPlayer.defaultRate = speed
+                onSpeed(speed, settings.videoScaffoldConfig.flow.first().speedOptions())
+            }
         }
     }
 
@@ -178,6 +200,14 @@ class TvEpisodePlayback(
     fun selectOption(option: TvMediaOption) {
         backgroundScope.launch {
             playState.episodeSessionFlow.value.fetchSelectFlow.first()?.mediaSelector?.select(option.media)
+        }
+    }
+
+    /** 设置本次播放的倍速. 开启了记住倍速时也用于之后的播放. */
+    fun selectSpeed(speed: Float) {
+        selectedSpeed.value = speed
+        application.scope.launch(Dispatchers.Main) {
+            settings.updateVideoConfig { if (rememberPlaybackSpeed) copy(playbackSpeed = speed) else this }
         }
     }
 

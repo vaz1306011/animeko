@@ -18,6 +18,8 @@ private let logger = Logger(subsystem: "org.openani.animeko.tvos", category: "pl
 @Observable
 final class EpisodePlayerModel {
     private(set) var state: TvEpisodePlaybackState?
+    private(set) var speed: Float = 1
+    private(set) var speedOptions: [Float] = []
 
     @ObservationIgnored
     private var application: TvApplication?
@@ -56,10 +58,17 @@ final class EpisodePlayerModel {
         )
         self.player = player
         playback = TvEpisodePlayback(
-            application: application, player: player, subjectId: route.subjectID, episodeId: route.episodeID
-        ) { [weak self] state in
-            MainActor.assumeIsolated { self?.update(state) }
-        }
+            application: application, player: player, subjectId: route.subjectID, episodeId: route.episodeID,
+            onState: { [weak self] state in
+                MainActor.assumeIsolated { self?.update(state) }
+            },
+            onSpeed: { [weak self] speed, options in
+                MainActor.assumeIsolated {
+                    self?.speed = speed.floatValue
+                    self?.speedOptions = options.map(\.floatValue)
+                }
+            }
+        )
     }
 
     /// 保存进度并停止播放.
@@ -77,6 +86,8 @@ final class EpisodePlayerModel {
     func select(_ option: TvMediaOption) { playback?.selectOption(option: option) }
 
     func switchEpisode(_ episodeID: Int32) { playback?.switchEpisode(episodeId: episodeID) }
+
+    func selectSpeed(_ speed: Float) { playback?.selectSpeed(speed: speed) }
 
     func retry() {
         if state?.videoState == .noMedia, state?.totalSourceCount == 0, let application, let route {
@@ -189,6 +200,9 @@ struct EpisodePlayerView: View {
                     player: player,
                     danmakuView: model.danmakuView,
                     danmakuSettings: model.danmakuSettings,
+                    speed: model.speed,
+                    speedOptions: model.speedOptions,
+                    selectSpeed: model.selectSpeed,
                     selectSource: { picker = .source },
                     selectEpisode: episodes.isEmpty ? nil : { picker = .episode }
                 )
@@ -257,21 +271,20 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
     let player: AVPlayer
     let danmakuView: DanmakuHostView
     let danmakuSettings: DanmakuSettingsModel
+    let speed: Float
+    let speedOptions: [Float]
+    let selectSpeed: (Float) -> Void
     let selectSource: () -> Void
     let selectEpisode: (() -> Void)?
 
     func makeUIViewController(context: Context) -> AVPlayerViewController {
         let controller = AVPlayerViewController()
         controller.player = player
-        var items = [
-            UIAction(title: "数据源", image: UIImage(systemName: "antenna.radiowaves.left.and.right")) { _ in
-                selectSource()
-            },
-        ]
-        if let selectEpisode {
-            items.append(UIAction(title: "选集", image: UIImage(systemName: "list.bullet")) { _ in selectEpisode() })
-        }
-        controller.transportBarCustomMenuItems = items
+        // 系统的倍速菜单不经过 mediamp, 暂停后继续播放时会失效, 因此使用自己的菜单
+        controller.speeds = []
+        controller.transportBarCustomMenuItems = menuItems
+        context.coordinator.speed = speed
+        context.coordinator.speedOptions = speedOptions
         let settings = UIHostingController(rootView: DanmakuSettingsPanel(model: danmakuSettings))
         settings.title = "弹幕"
         settings.preferredContentSize = CGSize(width: 0, height: DanmakuSettingsPanel.height)
@@ -286,6 +299,37 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
 
     func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {
         if controller.player !== player { controller.player = player }
+        let coordinator = context.coordinator
+        if coordinator.speed != speed || coordinator.speedOptions != speedOptions {
+            coordinator.speed = speed
+            coordinator.speedOptions = speedOptions
+            controller.transportBarCustomMenuItems = menuItems
+        }
+    }
+
+    final class Coordinator {
+        var speed: Float = 1
+        var speedOptions: [Float] = []
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    private var menuItems: [UIMenuElement] {
+        var items: [UIMenuElement] = [
+            UIAction(title: "数据源", image: UIImage(systemName: "antenna.radiowaves.left.and.right")) { _ in
+                selectSource()
+            },
+        ]
+        if let selectEpisode {
+            items.append(UIAction(title: "选集", image: UIImage(systemName: "list.bullet")) { _ in selectEpisode() })
+        }
+        items.append(UIMenu(
+            title: "倍速", image: UIImage(systemName: "gauge.with.dots.needle.67percent"), options: .singleSelection,
+            children: speedOptions.map { option in
+                UIAction(title: option.speedText, state: option == speed ? .on : .off) { _ in selectSpeed(option) }
+            }
+        ))
+        return items
     }
 }
 

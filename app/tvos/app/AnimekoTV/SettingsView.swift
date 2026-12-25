@@ -14,13 +14,24 @@ import SwiftUI
 struct SettingsView: View {
     let application: TvApplication
 
+    private enum Section { case playback, danmaku }
+
+    @State private var section = Section.playback
     @State private var danmaku = DanmakuSettingsModel()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 40) {
             Text("设置").font(.title2).bold()
-            Text("弹幕").font(.title3)
-            DanmakuSettingsView(model: danmaku)
+            Picker("分类", selection: $section) {
+                Text("播放").tag(Section.playback)
+                Text("弹幕").tag(Section.danmaku)
+            }
+            .pickerStyle(.segmented)
+            .focusSection()
+            switch section {
+            case .playback: PlaybackSettingsView(application: application)
+            case .danmaku: DanmakuSettingsView(model: danmaku)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .padding(.top, 40)
