@@ -27,10 +27,7 @@ final class SourceSettingsModel {
         }
     }
 
-    func close() {
-        settings?.close()
-        settings = nil
-    }
+    deinit { settings?.close() }
 
     func toggle(_ option: TvSourceOption) {
         guard let state else { return }
@@ -76,52 +73,110 @@ final class SourceSettingsModel {
 
 /// 设置页中的数据源, 订阅和自动选源的设置.
 struct SourceSettingsView: View {
-    let application: TvApplication
-
-    @State private var model = SourceSettingsModel()
-    @State private var editingPreference: TvSourcePreference?
-    @State private var selectedSubscription: TvSourceSubscription?
-    @State private var isAddingSubscription = false
-    @State private var newSubscription = ""
-    @State private var isInvalidSubscriptionPresented = false
+    let model: SourceSettingsModel
 
     var body: some View {
-        ScrollView {
+        SettingsPage(title: "数据源", systemImage: "antenna.radiowaves.left.and.right") {
             if let state = model.state {
-                VStack(alignment: .leading, spacing: 24) {
-                    selection(state)
-                    subscriptions(state)
-                    sources(state)
+                Section("自动选源") { selection(state) }
+                Section("管理") {
+                    NavigationLink { SubscriptionsView(model: model) } label: {
+                        SettingsValueLabel(title: "订阅", value: "\(state.subscriptions.count) 个")
+                    }
+                    NavigationLink { SourcesView(model: model) } label: {
+                        SettingsValueLabel(
+                            title: "数据源",
+                            value: "已启用 \(state.sources.filter(\.enabled).count) / \(state.sources.count)"
+                        )
+                    }
                 }
-                .frame(width: 1100)
-                .padding(40)
-                .frame(maxWidth: .infinity)
             }
         }
-        .onAppear { model.start(application: application) }
-        .onDisappear { model.close() }
-        .sheet(item: $editingPreference) { PreferenceEditor(preference: $0, model: model) }
-        .alert("添加订阅", isPresented: $isAddingSubscription) {
-            TextField("https://", text: $newSubscription).keyboardType(.asciiCapable)
+    }
+
+    @ViewBuilder
+    private func selection(_ state: TvSourceSettingsState) -> some View {
+        ForEach([TvSourcePreference.subtitleLanguage, .resolution], id: \.self) { preference in
+            NavigationLink { PreferenceEditor(preference: preference, model: model) } label: {
+                SettingsValueLabel(
+                    title: preference.title,
+                    value: state.selected(preference: preference)?.map(\.name).joined(separator: "、") ?? "任意"
+                )
+            }
+        }
+        toggle(state, .fastSelect, title: "快速选源", message: "找到合适的资源就开始播放，不等待所有数据源")
+        SettingsPicker(
+            title: "等待优先数据源的时间", systemImage: "timer",
+            options: model.waitOptions, selection: state.waitSeconds, text: \.waitText,
+            onSelect: model.setWaitSeconds
+        )
+        .disabled(!state.isEnabled(option: .fastSelect))
+        toggle(state, .allowNoSubtitle, title: "使用没有字幕的资源", message: "包括没有识别到字幕的资源")
+    }
+
+    private func toggle(
+        _ state: TvSourceSettingsState, _ option: TvSourceOption, title: String, message: String
+    ) -> some View {
+        Toggle(isOn: Binding(get: { state.isEnabled(option: option) }, set: { _ in model.toggle(option) })) {
+            SettingsLabel(title: title, message: message)
+        }
+    }
+}
+
+private struct SubscriptionsView: View {
+    let model: SourceSettingsModel
+
+    @State private var selected: TvSourceSubscription?
+    @State private var isAdding = false
+    @State private var newURL = ""
+    @State private var isInvalidPresented = false
+
+    var body: some View {
+        SettingsPage(title: "订阅", systemImage: "link", message: "每个订阅提供一组数据源，并定期更新") {
+            if let state = model.state {
+                Section {
+                    ForEach(state.subscriptions, id: \.id) { subscription in
+                        Button { selected = subscription } label: {
+                            SettingsValueLabel(
+                                title: subscription.name, message: subscription.message,
+                                value: subscription.enabled ? "打开" : "关闭"
+                            )
+                        }
+                    }
+                }
+                Section {
+                    Button("添加订阅") {
+                        newURL = ""
+                        isAdding = true
+                    }
+                    // 更新时不停用按钮, 否则会丢失焦点
+                    Button(state.isUpdating ? "正在更新…" : "更新所有订阅") {
+                        if !state.isUpdating { model.updateSubscriptions() }
+                    }
+                }
+            }
+        }
+        .alert("添加订阅", isPresented: $isAdding) {
+            TextField("https://", text: $newURL).keyboardType(.asciiCapable)
             Button("添加") {
-                if model.isValidSubscription(newSubscription) {
-                    model.addSubscription(newSubscription)
+                if model.isValidSubscription(newURL) {
+                    model.addSubscription(newURL)
                 } else {
-                    isInvalidSubscriptionPresented = true
+                    isInvalidPresented = true
                 }
             }
             Button("取消", role: .cancel) {}
         } message: {
             Text("只添加信任的订阅。可以用 iPhone 的键盘输入或粘贴链接。")
         }
-        .alert("链接无效", isPresented: $isInvalidSubscriptionPresented) {
+        .alert("链接无效", isPresented: $isInvalidPresented) {
             Button("好") {}
         }
         .confirmationDialog(
-            selectedSubscription?.name ?? "",
-            isPresented: Binding(get: { selectedSubscription != nil }, set: { if !$0 { selectedSubscription = nil } }),
+            selected?.name ?? "",
+            isPresented: Binding(get: { selected != nil }, set: { if !$0 { selected = nil } }),
             titleVisibility: .visible,
-            presenting: selectedSubscription
+            presenting: selected
         ) { subscription in
             Button(subscription.enabled ? "停用" : "启用") { model.toggle(subscription) }
             Button("删除订阅和其中的数据源", role: .destructive) { model.remove(subscription) }
@@ -129,74 +184,26 @@ struct SourceSettingsView: View {
             Text(subscription.url)
         }
     }
+}
 
-    @ViewBuilder
-    private func selection(_ state: TvSourceSettingsState) -> some View {
-        header("自动选源")
-        ForEach(TvSourcePreference.editable, id: \.self) { preference in
-            SettingsRow(
-                title: preference.title,
-                value: state.selected(preference: preference)?.map(\.name).joined(separator: "、") ?? "任意"
-            ) { editingPreference = preference }
-        }
-        SettingsRow(
-            title: "快速选源", message: "找到合适的资源就开始播放，不等待所有数据源",
-            isOn: state.isEnabled(option: .fastSelect)
-        ) { model.toggle(.fastSelect) }
-        Menu {
-            ForEach(model.waitOptions, id: \.self) { seconds in
-                Button { model.setWaitSeconds(seconds) } label: {
-                    if seconds == state.waitSeconds {
-                        Label(seconds.waitText, systemImage: "checkmark")
-                    } else {
-                        Text(seconds.waitText)
+private struct SourcesView: View {
+    let model: SourceSettingsModel
+
+    var body: some View {
+        SettingsPage(
+            title: "数据源", systemImage: "antenna.radiowaves.left.and.right", message: "停用后不再从中查找视频"
+        ) {
+            if let sources = model.state?.sources {
+                if sources.isEmpty {
+                    Text("没有数据源，请添加或更新订阅").foregroundStyle(.secondary)
+                }
+                ForEach(sources, id: \.id) { source in
+                    Toggle(isOn: Binding(get: { source.enabled }, set: { _ in model.toggle(source) })) {
+                        SettingsLabel(title: source.name, message: source.summary)
                     }
                 }
             }
-        } label: {
-            LabeledContent("等待优先数据源的时间", value: state.waitSeconds.waitText).padding(.vertical, 8)
         }
-        .disabled(!state.isEnabled(option: .fastSelect))
-        SettingsRow(
-            title: "使用没有字幕的资源", message: "包括没有识别到字幕的资源",
-            isOn: state.isEnabled(option: .allowNoSubtitle)
-        ) { model.toggle(.allowNoSubtitle) }
-    }
-
-    @ViewBuilder
-    private func subscriptions(_ state: TvSourceSettingsState) -> some View {
-        header("订阅")
-        ForEach(state.subscriptions, id: \.id) { subscription in
-            SettingsRow(
-                title: subscription.name, message: subscription.message, isOn: subscription.enabled
-            ) { selectedSubscription = subscription }
-        }
-        HStack(spacing: 24) {
-            Button("添加订阅") {
-                newSubscription = ""
-                isAddingSubscription = true
-            }
-            // 更新时不停用按钮, 否则会丢失焦点
-            Button(state.isUpdating ? "正在更新…" : "更新所有订阅") {
-                if !state.isUpdating { model.updateSubscriptions() }
-            }
-        }
-        .focusSection()
-    }
-
-    @ViewBuilder
-    private func sources(_ state: TvSourceSettingsState) -> some View {
-        header("数据源")
-        if state.sources.isEmpty {
-            Text("没有数据源，请添加或更新订阅").foregroundStyle(.secondary)
-        }
-        ForEach(state.sources, id: \.id) { source in
-            SettingsRow(title: source.name, message: source.summary, isOn: source.enabled) { model.toggle(source) }
-        }
-    }
-
-    private func header(_ title: String) -> some View {
-        Text(title).font(.headline).foregroundStyle(.secondary).padding(.top, 24)
     }
 }
 
@@ -207,37 +214,38 @@ private struct PreferenceEditor: View {
 
     var body: some View {
         let selected = model.selectedIDs(preference)
-        ScrollView {
-            VStack(spacing: 16) {
-                Text(preference.title).font(.title3).bold()
-                Text("按选择的先后决定优先顺序，长按可以设为首选。全部取消时为任意。")
-                    .font(.caption).foregroundStyle(.secondary)
-                ForEach(model.choices(preference), id: \.id) { choice in
-                    let index = selected.firstIndex(of: choice.id)
-                    SettingsRow(title: choice.name, value: index.map { "第 \($0 + 1) 优先" } ?? "不使用") {
-                        model.toggle(choice, in: preference)
-                    }
-                    .contextMenu {
-                        Button("设为首选") { model.moveToFirst(choice, in: preference) }
-                    }
+        SettingsPage(
+            title: preference.title, systemImage: preference.systemImage,
+            message: "按选择的先后决定优先顺序\n长按可以设为首选\n全部取消时为任意"
+        ) {
+            ForEach(model.choices(preference), id: \.id) { choice in
+                Button { model.toggle(choice, in: preference) } label: {
+                    SettingsValueLabel(
+                        title: choice.name,
+                        value: selected.firstIndex(of: choice.id).map { "第 \($0 + 1) 优先" } ?? "不使用"
+                    )
+                }
+                .contextMenu {
+                    Button("设为首选") { model.moveToFirst(choice, in: preference) }
                 }
             }
-            .frame(width: 800)
-            .padding(60)
         }
     }
 }
 
-extension TvSourcePreference: @retroactive Identifiable {
-    public var id: String { name }
-
-    fileprivate static let editable: [TvSourcePreference] = [.subtitleLanguage, .resolution]
-
-    fileprivate var title: String {
+private extension TvSourcePreference {
+    var title: String {
         switch self {
         case .subtitleLanguage: "字幕语言"
         case .resolution: "清晰度"
         default: name
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .subtitleLanguage: "captions.bubble"
+        default: "sparkles.tv"
         }
     }
 }

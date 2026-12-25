@@ -10,73 +10,142 @@
 import AnimekoKit
 import SwiftUI
 
-/// 由所有账号共用的设置, 从「我的」打开.
+/// 由所有账号共用的设置, 从「我的」打开. 布局与系统的「设置」相同: 左侧为图标和标题, 右侧为列表.
 struct SettingsView: View {
     let application: TvApplication
 
-    private enum Section { case playback, source, danmaku }
-
-    @State private var section = Section.playback
+    // 进入下一级时也会触发 onDisappear, 因此在离开设置, 释放 model 时才停止读取
+    @State private var playback = PlaybackSettingsModel()
+    @State private var source = SourceSettingsModel()
     @State private var danmaku = DanmakuSettingsModel()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 40) {
-            Text("设置").font(.title2).bold()
-            Picker("分类", selection: $section) {
-                Text("播放").tag(Section.playback)
-                Text("数据源").tag(Section.source)
-                Text("弹幕").tag(Section.danmaku)
-            }
-            .pickerStyle(.segmented)
-            .focusSection()
-            switch section {
-            case .playback: PlaybackSettingsView(application: application)
-            case .source: SourceSettingsView(application: application)
-            case .danmaku: DanmakuSettingsView(model: danmaku)
-            }
+        SettingsPage(title: "设置", systemImage: "gearshape.fill", message: "由这台电视上的所有账号共用") {
+            NavigationLink("播放") { PlaybackSettingsView(model: playback) }
+            NavigationLink("数据源") { SourceSettingsView(model: source) }
+            NavigationLink("弹幕") { DanmakuSettingsView(model: danmaku) }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding(.top, 40)
-        .background(.regularMaterial)
-        .onAppear { danmaku.start(application: application) }
-        .onDisappear { danmaku.close() }
+        .onAppear {
+            playback.start(application: application)
+            source.start(application: application)
+            danmaku.start(application: application)
+        }
     }
 }
 
-/// 显示标题, 说明和当前的值的一行设置.
-struct SettingsRow: View {
+/// 一级设置, 左侧为图标和标题, 右侧为列表.
+struct SettingsPage<Content: View>: View {
+    let title: String
+    let systemImage: String
+    var message = ""
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        SettingsColumns {
+            VStack(spacing: 24) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 160))
+                    .foregroundStyle(.secondary)
+                    .frame(height: 220)
+                    .accessibilityHidden(true)
+                Text(title).font(.title2).bold()
+                if !message.isEmpty {
+                    Text(message).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                }
+            }
+        } content: {
+            content
+        }
+    }
+}
+
+/// 设置的左右两栏. `content` 为右侧列表的内容.
+struct SettingsColumns<Leading: View, Content: View>: View {
+    @ViewBuilder let leading: Leading
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        HStack(spacing: 80) {
+            leading.frame(maxWidth: .infinity)
+            List { content }
+                // 焦点所在的行比列表宽
+                .scrollClipDisabled()
+                .frame(maxWidth: .infinity)
+        }
+    }
+}
+
+/// 列表中一行的标题和说明.
+struct SettingsLabel: View {
+    let title: String
+    var message = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).lineLimit(1)
+            if !message.isEmpty {
+                Text(message).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+        }
+    }
+}
+
+/// 列表中显示当前的值的一行.
+struct SettingsValueLabel: View {
     let title: String
     var message = ""
     let value: String
-    let action: () -> Void
-
-    init(title: String, message: String = "", value: String, action: @escaping () -> Void) {
-        self.title = title
-        self.message = message
-        self.value = value
-        self.action = action
-    }
-
-    init(title: String, message: String = "", isOn: Bool, action: @escaping () -> Void) {
-        self.init(title: title, message: message, value: isOn ? "开" : "关", action: action)
-    }
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 40) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(title).lineLimit(1)
-                    if !message.isEmpty {
-                        Text(message).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+        LabeledContent {
+            Text(value).lineLimit(1)
+        } label: {
+            SettingsLabel(title: title, message: message)
+        }
+    }
+}
+
+/// 列表中打开选项页的一行.
+struct SettingsPicker<Value: Hashable>: View {
+    let title: String
+    let systemImage: String
+    let options: [Value]
+    let selection: Value
+    let text: (Value) -> String
+    let onSelect: (Value) -> Void
+
+    var body: some View {
+        NavigationLink {
+            SettingsOptionsPage(picker: self)
+        } label: {
+            SettingsValueLabel(title: title, value: text(selection))
+        }
+    }
+}
+
+private struct SettingsOptionsPage<Value: Hashable>: View {
+    let picker: SettingsPicker<Value>
+
+    @Environment(\.dismiss) private var dismiss
+    @FocusState private var focused: Value?
+
+    var body: some View {
+        SettingsPage(title: picker.title, systemImage: picker.systemImage) {
+            ForEach(picker.options, id: \.self) { option in
+                Button {
+                    picker.onSelect(option)
+                    dismiss()
+                } label: {
+                    HStack {
+                        Text(picker.text(option))
+                        Spacer()
+                        if option == picker.selection { Image(systemName: "checkmark") }
                     }
                 }
-                Spacer()
-                Text(value).foregroundStyle(.secondary).lineLimit(1)
+                .focused($focused, equals: option)
+                .accessibilityAddTraits(option == picker.selection ? .isSelected : [])
             }
-            .multilineTextAlignment(.leading)
-            .padding(.vertical, 8)
         }
-        .accessibilityLabel(title)
-        .accessibilityValue(value)
+        .defaultFocus($focused, picker.selection)
     }
 }

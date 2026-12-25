@@ -26,7 +26,7 @@ struct RootView: View {
     @State private var collection: CollectionModel
     @State private var exploration: ExplorationModel
     @State private var account: AccountModel
-    @State private var path: [SubjectRoute] = []
+    @State private var path = NavigationPath()
     @State private var topShelf: TopShelfPublisher
     @Environment(\.scenePhase) private var scenePhase
 
@@ -102,9 +102,9 @@ struct RootView: View {
     }
 
     private func open(_ link: SubjectLink) {
-        path = [
+        path = NavigationPath([
             SubjectRoute(id: link.subjectID, name: "", imageURL: "", playEpisodeID: link.episodeID, linkID: UUID())
-        ]
+        ])
     }
 }
 

@@ -48,7 +48,6 @@ struct AccountView: View {
     let model: AccountModel
 
     @State private var isLoginPresented = false
-    @State private var isSettingsPresented = false
     @State private var isRemovePresented = false
 
     private var current: TvSavedAccount? {
@@ -102,14 +101,15 @@ struct AccountView: View {
             Divider().frame(width: 800)
 
             VStack(spacing: 16) {
-                Button { isSettingsPresented = true } label: { Label("设置", systemImage: "gearshape") }
+                NavigationLink { SettingsView(application: application) } label: {
+                    Label("设置", systemImage: "gearshape")
+                }
                 Text("由这台电视上的所有账号共用").font(.caption).foregroundStyle(.secondary)
             }
             .focusSection()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear { model.reloadAccounts() }
-        .fullScreenCover(isPresented: $isSettingsPresented) { SettingsView(application: application) }
         .fullScreenCover(isPresented: $isLoginPresented, onDismiss: model.reloadAccounts) {
             QrLoginView(application: application) { accountID in
                 app.switchAccount(to: accountID)

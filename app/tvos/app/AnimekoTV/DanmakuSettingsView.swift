@@ -25,6 +25,8 @@ final class DanmakuSettingsModel {
         }
     }
 
+    deinit { settings?.close() }
+
     func close() {
         settings?.close()
         settings = nil
@@ -66,29 +68,24 @@ struct DanmakuSettingsView: View {
 
     var body: some View {
         if let state = model.state {
-            HStack(alignment: .top, spacing: 60) {
-                VStack(alignment: .leading, spacing: 24) {
-                    DanmakuPreview(config: state.config)
-                        .frame(width: 800, height: 450)
-                        .clipShape(.rect(cornerRadius: 24))
-                        .opacity(state.isEnabled(option: .enabled) ? 1 : 0.3)
-                    Text("播放时向下轻扫，也可以在「弹幕」中调整").font(.caption).foregroundStyle(.secondary)
-                }
-                ScrollView {
-                    VStack(spacing: 16) {
-                        DanmakuOptionRow(option: .enabled, state: state, model: model)
-                        ForEach(Self.properties, id: \.self) { property in
-                            DanmakuPropertyRow(property: property, state: state, model: model)
+            SettingsColumns {
+                DanmakuPreviewColumn(title: "弹幕", message: "播放时向下轻扫，也可以在「弹幕」中调整", state: state)
+            } content: {
+                toggle(.enabled, state)
+                Section("样式") {
+                    ForEach(Self.properties, id: \.self) { property in
+                        NavigationLink { DanmakuPropertyEditor(property: property, model: model) } label: {
+                            SettingsValueLabel(
+                                title: property.title, value: property.text(state.value(property: property))
+                            )
                         }
-                        ForEach(Self.options, id: \.self) { option in
-                            DanmakuOptionRow(option: option, state: state, model: model)
-                        }
-                        Button("恢复默认样式", action: model.reset).padding(.vertical, 16)
-                        filters(state)
                     }
-                    .padding(40)
+                    Button("恢复默认样式", action: model.reset)
                 }
-                .focusSection()
+                Section("类型") {
+                    ForEach(Self.options, id: \.self) { toggle($0, state) }
+                }
+                Section("屏蔽规则") { filters(state) }
             }
             .alert("添加屏蔽规则", isPresented: $isAddingFilter) {
                 TextField("关键词或正则表达式", text: $newFilter)
@@ -118,22 +115,59 @@ struct DanmakuSettingsView: View {
         }
     }
 
+    private func toggle(_ option: TvDanmakuOption, _ state: TvDanmakuSettingsState) -> some View {
+        Toggle(option.title, isOn: Binding(
+            get: { state.isEnabled(option: option) }, set: { _ in model.toggle(option) }
+        ))
+    }
+
     @ViewBuilder
     private func filters(_ state: TvDanmakuSettingsState) -> some View {
-        DanmakuOptionRow(option: .regexFilter, state: state, model: model)
+        toggle(.regexFilter, state)
         ForEach(state.filters, id: \.id) { filter in
             Button { selectedFilter = filter } label: {
-                HStack {
-                    Text(filter.regex).lineLimit(1)
-                    Spacer()
-                    Text(filter.enabled ? "已启用" : "已停用").foregroundStyle(.secondary)
-                }
-                .padding(.vertical, 8)
+                SettingsValueLabel(title: filter.regex, value: filter.enabled ? "打开" : "关闭")
             }
         }
         Button("添加屏蔽规则") {
             newFilter = ""
             isAddingFilter = true
+        }
+    }
+}
+
+/// 逐级调整一项样式, 左侧的预览立即使用新的值.
+private struct DanmakuPropertyEditor: View {
+    let property: TvDanmakuProperty
+    let model: DanmakuSettingsModel
+
+    var body: some View {
+        if let state = model.state {
+            SettingsColumns {
+                DanmakuPreviewColumn(
+                    title: property.title, message: property.text(state.value(property: property)), state: state
+                )
+            } content: {
+                Button { model.adjust(property, increase: true) } label: { Text("增大") }
+                Button { model.adjust(property, increase: false) } label: { Text("减小") }
+            }
+        }
+    }
+}
+
+private struct DanmakuPreviewColumn: View {
+    let title: String
+    let message: String
+    let state: TvDanmakuSettingsState
+
+    var body: some View {
+        VStack(spacing: 24) {
+            DanmakuPreview(config: state.config)
+                .frame(width: 800, height: 450)
+                .clipShape(.rect(cornerRadius: 24))
+                .opacity(state.isEnabled(option: .enabled) ? 1 : 0.3)
+            Text(title).font(.title2).bold()
+            Text(message).font(.callout).monospacedDigit().foregroundStyle(.secondary)
         }
     }
 }
