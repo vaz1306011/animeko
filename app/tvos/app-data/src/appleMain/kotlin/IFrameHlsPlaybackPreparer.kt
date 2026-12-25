@@ -28,6 +28,12 @@ import me.him188.ani.utils.logging.warn
 import org.openani.mediamp.source.UriMediaData
 import kotlin.time.Duration.Companion.seconds
 
+/** 可以在播放器打开之前下载视频内容的会话 */
+internal interface PreloadableSession : HlsPlaybackProxySession {
+    /** 下载从 [startPositionMillis] 开始的一段视频, 保留到播放时使用. */
+    suspend fun preload(startPositionMillis: Long)
+}
+
 /**
  * 为点播 HLS 补上 I-frame 播放列表, 使系统播放界面在拖动进度条时显示预览画面.
  *
@@ -88,7 +94,11 @@ class IFrameHlsPlaybackPreparer(
             data = UriMediaData(
                 "http://127.0.0.1:${server.port}$MASTER_PATH", data.headers, data.extraFiles, data.options,
             ),
-            session = Session(prepared.session, server),
+            session = Session(prepared.session, server) { startMillis ->
+                prepared.session?.setPrefetchRange(MediaTimeRange(startMillis, startMillis + PRELOAD_MILLIS))
+                // 代理在提供媒体播放列表后才开始下载. 原来是主播放列表时, 需要像播放器一样再请求一次
+                if (source.mediaPlaylist == null) fetchPlaylist(source.mediaPlaylistUri, data.headers)
+            },
         )
     }
 
@@ -102,7 +112,10 @@ class IFrameHlsPlaybackPreparer(
     private class Session(
         private val delegate: HlsPlaybackProxySession?,
         private val server: HlsProxyServer,
-    ) : HlsPlaybackProxySession {
+        private val preload: suspend (startMillis: Long) -> Unit,
+    ) : PreloadableSession {
+        override suspend fun preload(startPositionMillis: Long) = preload.invoke(startPositionMillis)
+
         override val prefetchProgress get() = delegate?.prefetchProgress ?: super.prefetchProgress
 
         override fun setPrefetchRange(range: MediaTimeRange?) {
@@ -118,6 +131,9 @@ class IFrameHlsPlaybackPreparer(
     private companion object {
         private val logger = logger<IFrameHlsPlaybackPreparer>()
         private val TIMEOUT = 5.seconds
+
+        /** 不超过上游的分片缓存上限 */
+        private const val PRELOAD_MILLIS = 60_000L
         private const val MASTER_PATH = "/master.m3u8"
     }
 }

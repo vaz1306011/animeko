@@ -175,14 +175,20 @@ class TvEpisodePlayback(
     )
 
     private val callbackJob: Job
+    private val preloadJob: Job
+
+    private val autoSelect = koin.get<FastestMediaAutoSelectUseCase>()
 
     init {
-        koin.get<FastestMediaAutoSelectUseCase>().startRound()
+        autoSelect.startRound()
         callbackJob = backgroundScope.launch(Dispatchers.Main) {
             awaitMediaSources()
             playState.onUIReady()
             @OptIn(ExperimentalCoroutinesApi::class)
             playState.episodeSessionFlow.flatMapLatest { observeState(it) }.collect { onState(it) }
+        }
+        preloadJob = backgroundScope.launch(Dispatchers.Default) {
+            TvNextEpisodePreloader(koin, playState) { nextEpisodeFlow(subjectId, it) }.run()
         }
         backgroundScope.launch(Dispatchers.Main) {
             speed.collect { speed ->
@@ -265,6 +271,9 @@ class TvEpisodePlayback(
     /** 保存进度并停止播放. */
     fun close() {
         callbackJob.cancel()
+        preloadJob.cancel()
+        // 立即释放, 而不是在下面的协程中, 否则会清除下一轮播放的状态
+        autoSelect.endRound()
         application.scope.launch(Dispatchers.Main) {
             try {
                 withContext(Dispatchers.Default) { playState.onClose() }

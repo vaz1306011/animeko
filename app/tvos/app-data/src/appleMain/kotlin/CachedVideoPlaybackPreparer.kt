@@ -66,7 +66,12 @@ class CachedVideoPlaybackPreparer(
                 "http://127.0.0.1:${server.port}/video.mp4",
                 prepared.data.headers, prepared.data.extraFiles, prepared.data.options,
             ),
-            session = object : HlsPlaybackProxySession {
+            session = object : PreloadableSession {
+                override suspend fun preload(startPositionMillis: Long) {
+                    // 还不知道时间对应的位置. 续播时只使用打开时已经下载的索引
+                    if (startPositionMillis == 0L) cache.read(0..<minOf(PRELOAD_SIZE, size)) { _, _, _ -> }
+                }
+
                 override fun close() {
                     server.close()
                     cache.close()
@@ -106,6 +111,9 @@ class CachedVideoPlaybackPreparer(
     private companion object {
         private val logger = logger<CachedVideoPlaybackPreparer>()
         private val TIMEOUT = 8.seconds
+
+        /** 读取后 [ParallelRangeCache] 会继续下载之后的一段 */
+        private const val PRELOAD_SIZE = 4L * 1024 * 1024
     }
 }
 
