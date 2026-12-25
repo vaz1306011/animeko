@@ -71,6 +71,9 @@ final class DanmakuHostView: UIView {
         didSet { displayLink?.isPaused = !isPlaying }
     }
 
+    /// 视频的第一帧画面是否已经显示. 声音可能先于画面开始播放, 此时视频的时间也在前进
+    var isReadyForDisplay = false
+
     /// 设置以 960dp 宽的屏幕为基准, tvOS 的画布宽 1920pt.
     private var unit: CGFloat { bounds.width / 960 }
 
@@ -353,10 +356,10 @@ final class DanmakuHostView: UIView {
         updatePositions()
     }
 
-    /// 视频的时间是否正在前进
+    /// 画面已经显示, 并且视频的时间正在前进
     private var isVideoMoving: Bool {
         guard let player else { return true }
-        guard let timebase = player.currentItem?.timebase else { return false }
+        guard isReadyForDisplay, let timebase = player.currentItem?.timebase else { return false }
         return CMTimebaseGetRate(timebase) > 0
     }
 
