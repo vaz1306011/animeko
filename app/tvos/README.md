@@ -18,7 +18,7 @@
 | `:framework` | 供 Xcode 使用的 `AnimekoKit.framework`：App 启动入口，以及供 SwiftUI 使用的条目、剧集播放、登录和弹幕接口 |
 | `app/` | SwiftUI App、Top Shelf 扩展与 Xcode 工程 |
 
-分页的名称和顺序与 Android TV 版相同：搜索、探索、时间表、追番、设置，另有管理账号的「我的」。设置中目前只有弹幕。
+分页的名称和顺序与 Android TV 版相同：搜索、探索、时间表、追番，另有「我的」，用于管理账号和打开设置。设置由整台电视共用，目前只有弹幕。
 
 ## tvOS 的限制
 
@@ -96,7 +96,7 @@ App 位于主屏幕第一行并被选中时，屏幕上方显示当前账号最�
 
 加载、匹配、过滤和时间轴使用上游的 `EpisodeDanmakuLoader`。上游的绘制（`danmaku/ui`）依赖 Compose，因此由 `DanmakuHostView` 用 Core Animation 绘制，放置规则与上游相同。弹幕设置以 960dp 宽的屏幕为基准换算。
 
-`TvDanmakuSettings` 读写上游的弹幕设置和屏蔽规则，各项的范围和每级的大小与 Android TV 版相同。「设置」页和播放时向下轻扫出现的「弹幕」面板都可以调整。调整时，`DanmakuHostView` 会把屏幕上的弹幕留在原来的位置，只移除放不下的。
+`TvDanmakuSettings` 读写上游的弹幕设置和屏蔽规则，各项的范围和每级的大小与 Android TV 版相同。「我的」中的设置和播放时向下轻扫出现的「弹幕」面板都可以调整。调整时，`DanmakuHostView` 会把屏幕上的弹幕留在原来的位置，只移除放不下的。
 
 简繁转换需要的 sokkuri 词典没有打包进 App，因此目前总是显示原文。
 

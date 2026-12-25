@@ -54,9 +54,6 @@ struct RootView: View {
                 CollectionView(model: collection, isLoggedIn: account.user != nil)
                     .tabItem { Label("追番", systemImage: "star") }
                     .tag(AppTab.collection)
-                SettingsView(application: application)
-                    .tabItem { Label("设置", systemImage: "gearshape") }
-                    .tag(AppTab.settings)
                 AccountView(application: application, app: app, model: account)
                     .tabItem { Label("我的", systemImage: "person.crop.circle") }
                     .tag(AppTab.account)
@@ -97,7 +94,7 @@ struct RootView: View {
 }
 
 private enum AppTab {
-    case search, exploration, schedule, collection, settings, account
+    case search, exploration, schedule, collection, account
 }
 
 struct SubjectRoute: Hashable {

@@ -10,6 +10,7 @@
 import AnimekoKit
 import SwiftUI
 
+/// 由所有账号共用的设置, 从「我的」打开.
 struct SettingsView: View {
     let application: TvApplication
 
@@ -17,11 +18,13 @@ struct SettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 40) {
-            Text("弹幕").font(.title3).bold()
+            Text("设置").font(.title2).bold()
+            Text("弹幕").font(.title3)
             DanmakuSettingsView(model: danmaku)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .padding(.top, 40)
+        .background(.regularMaterial)
         .onAppear { danmaku.start(application: application) }
         .onDisappear { danmaku.close() }
     }
