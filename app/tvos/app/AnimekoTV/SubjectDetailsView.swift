@@ -153,7 +153,7 @@ struct SubjectDetailsView: View {
                 Button { play(episode) } label: {
                     Label(
                         details.caughtUpText
-                            ?? "\(episode.progress > 0 ? "继续观看" : "播放") 第 \(episode.sort) 话",
+                            ?? "\(episode.isInProgress ? "继续观看" : "播放") 第 \(episode.sort) 话",
                         systemImage: "play.fill"
                     )
                 }

@@ -207,6 +207,8 @@ class TvEpisode(
     val isUpcoming: Boolean,
     /** 上次播放到的位置, `0..1`. 没有播放过时为 0 */
     val progress: Float,
+    /** 播放过但没有看完 */
+    val isInProgress: Boolean,
 )
 
 /** 与上游的 [SubjectRelation] 一一对应 */
@@ -411,6 +413,8 @@ private fun SubjectCollectionInfo.toTvSubjectDetails(
         tags = subjectInfo.tags.sortedByDescending { it.count }.take(6).map { it.name },
         collectionType = TvCollectionType.from(collectionType),
         episodes = episodes.map { episode ->
+            val history = histories[episode.episodeId]
+            val progress = history?.playProgress ?: 0f
             TvEpisode(
                 id = episode.episodeId,
                 sort = episode.episodeInfo.sort.toString(),
@@ -418,7 +422,8 @@ private fun SubjectCollectionInfo.toTvSubjectDetails(
                 imageUrl = episode.episodeInfo.imageMedium,
                 isWatched = episode.collectionType == UnifiedCollectionType.DONE,
                 isUpcoming = episode.episodeInfo.isKnownOnAir(recurrence),
-                progress = histories[episode.episodeId]?.playProgress ?: 0f,
+                progress = progress,
+                isInProgress = history != null && progress > 0f && !isFinished(history),
             )
         },
         nextEpisodeId = nextEpisodeId ?: -1,
@@ -434,14 +439,18 @@ private fun SubjectCollectionInfo.canPlay(episodeId: Int): Boolean = episodes.an
     it.episodeId == episodeId && !it.episodeInfo.isKnownOnAir(recurrence)
 }
 
+/** 播放到结尾, 或者已标记看过并且播放到 90%. */
+private fun SubjectCollectionInfo.isFinished(history: EpisodeHistory): Boolean {
+    val isWatched = episodes.any {
+        it.episodeId == history.episodeId && it.collectionType == UnifiedCollectionType.DONE
+    }
+    return history.isFinished || (isWatched && (history.playProgress ?: 0f) >= 0.9f)
+}
+
 /** 最近播放的一集没有看完时继续看它, 看完了则看下一集. 没有播放记录或下一集还不能播放时为 `null`. */
 private fun SubjectCollectionInfo.findResumeEpisodeId(histories: Map<Int, EpisodeHistory>): Int? {
     val latest = histories.values.maxByOrNull { it.updatedAtMillis } ?: return null
-    val isWatched = episodes.any {
-        it.episodeId == latest.episodeId && it.collectionType == UnifiedCollectionType.DONE
-    }
-    val isFinished = latest.isFinished || (isWatched && (latest.playProgress ?: 0f) >= 0.9f)
-    if (!isFinished) return latest.episodeId
+    if (!isFinished(latest)) return latest.episodeId
     return episodes.findNeighborEpisode(latest.episodeId, offset = 1)?.episodeId?.takeIf { canPlay(it) }
 }
 
