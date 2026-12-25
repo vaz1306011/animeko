@@ -37,6 +37,20 @@ extension TvCollectionType {
     }
 }
 
+extension TvSubjectRelation {
+    var label: String {
+        switch self {
+        case .sequel: "续集"
+        case .prequel: "前传"
+        case .derived: "衍生"
+        case .special: "番外篇"
+        case .mainStory: "主线故事"
+        case .compilation: "总集篇"
+        default: name
+        }
+    }
+}
+
 extension TvSubjectPage {
     /// 正在刷新已经显示的条目. 没有条目时由 `LoadStatusView` 显示加载状态.
     var isRefreshingItems: Bool { isRefreshing && !items.isEmpty }
@@ -140,6 +154,23 @@ struct SubjectCard: View {
             .font(.caption)
             .frame(width: Self.width, alignment: .leading)
         }
+    }
+}
+
+/// 带标题的横向条目列表.
+struct SubjectRow<Content: View>: View {
+    let title: String
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 32) {
+            Text(title).font(.title3).bold()
+            ScrollView(.horizontal) {
+                LazyHStack(alignment: .top, spacing: 48) { content }
+            }
+            .scrollClipDisabled()
+        }
+        .focusSection()
     }
 }
 

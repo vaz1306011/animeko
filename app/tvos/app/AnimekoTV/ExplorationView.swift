@@ -105,18 +105,3 @@ struct ExplorationView: View {
 }
 
 /// 一行可以横向滚动的条目.
-private struct SubjectRow<Content: View>: View {
-    let title: String
-    @ViewBuilder let content: Content
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 32) {
-            Text(title).font(.title3).bold()
-            ScrollView(.horizontal) {
-                LazyHStack(alignment: .top, spacing: 48) { content }
-            }
-            .scrollClipDisabled()
-        }
-        .focusSection()
-    }
-}

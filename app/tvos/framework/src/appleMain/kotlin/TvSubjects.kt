@@ -31,10 +31,13 @@ import me.him188.ani.app.data.models.episode.displayName
 import me.him188.ani.app.data.models.player.EpisodeHistory
 import me.him188.ani.app.data.models.player.playProgress
 import me.him188.ani.app.data.models.preference.NsfwMode
+import me.him188.ani.app.data.models.subject.RelatedSubjectInfo
 import me.him188.ani.app.data.models.subject.SubjectCollectionCounts
 import me.him188.ani.app.data.models.subject.SubjectCollectionInfo
 import me.him188.ani.app.data.models.subject.SubjectInfo
+import me.him188.ani.app.data.models.subject.SubjectRelation
 import me.him188.ani.app.data.models.subject.subjectInfo
+import me.him188.ani.app.data.network.BangumiRelatedPeopleService
 import me.him188.ani.app.data.network.TrendsRepository
 import me.him188.ani.app.data.persistent.database.AniDatabase
 import me.him188.ani.app.data.repository.episode.EpisodeCollectionRepository
@@ -220,6 +223,21 @@ class TvEpisode(
     val progress: Float,
 )
 
+/** 与上游的 [SubjectRelation] 一一对应 */
+enum class TvSubjectRelation {
+    SEQUEL, PREQUEL, DERIVED, SPECIAL, MAIN_STORY, COMPILATION;
+
+    internal companion object {
+        fun from(relation: SubjectRelation): TvSubjectRelation = valueOf(relation.name)
+    }
+}
+
+class TvRelatedSubject(
+    val subject: TvSubject,
+    /** 其他关系为 `null` */
+    val relation: TvSubjectRelation?,
+)
+
 class TvSubjectDetails(
     val subject: TvSubject,
     val originalName: String,
@@ -241,12 +259,14 @@ class TvSubjectDetails(
 /**
  * 加载并观察条目详情, 观看进度. 不再使用时必须 [close]. 回调在主线程执行.
  *
+ * @param onRelatedSubjects 加载完前传, 续集等关联条目时调用
  * @param onError 加载失败时调用, 可以用 [retry] 重试
  */
 class TvSubjectDetailsLoader(
     private val application: TvApplication,
     private val subjectId: Int,
     private val onUpdate: (TvSubjectDetails) -> Unit,
+    private val onRelatedSubjects: (List<TvRelatedSubject>) -> Unit,
     private val onError: (TvLoadError) -> Unit,
 ) {
     private val koin = application.koin
@@ -273,6 +293,7 @@ class TvSubjectDetailsLoader(
     private fun load(invalidateCache: Boolean) {
         loadJob?.cancel()
         loadJob = scope.launch {
+            launch { loadRelatedSubjects() }
             try {
                 // 缓存过期后, observeDetails 会从服务器重新加载. 上游只能使所有条目一起过期.
                 if (invalidateCache) collections.invalidateAllCaches()
@@ -283,6 +304,19 @@ class TvSubjectDetailsLoader(
                 logger.warn(e) { "Failed to load subject $subjectId" }
                 onError(TvLoadError.from(e))
             }
+        }
+    }
+
+    /** 关联条目不影响播放, 因此加载失败时不提示. */
+    private suspend fun loadRelatedSubjects() {
+        try {
+            koin.get<BangumiRelatedPeopleService>().relatedSubjectsFlow(subjectId).collect { list ->
+                onRelatedSubjects(list.map { it.toTvRelatedSubject() })
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.warn(e) { "Failed to load related subjects of $subjectId" }
         }
     }
 
@@ -345,6 +379,11 @@ class TvSubjectDetailsLoader(
 }
 
 private fun SubjectInfo.toTvSubject() = TvSubject(subjectId, displayName, imageLarge)
+
+private fun RelatedSubjectInfo.toTvRelatedSubject() = TvRelatedSubject(
+    TvSubject(subjectId, displayName, image.orEmpty()),
+    relation?.let { TvSubjectRelation.from(it) },
+)
 
 private fun SubjectCollectionInfo.toTvSubjectDetails(
     histories: Map<Int, EpisodeHistory>,
