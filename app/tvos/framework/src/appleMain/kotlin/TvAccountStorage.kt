@@ -9,6 +9,15 @@
 
 package me.him188.ani.tvos
 
+import kotlin.uuid.Uuid
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import me.him188.ani.app.data.network.AniApiProvider
 import me.him188.ani.app.data.persistent.PlatformDataStoreManager
 import me.him188.ani.app.data.persistent.createPlatformDataStoreManager
@@ -23,13 +32,19 @@ import me.him188.ani.app.data.repository.player.EpisodePlayHistoryRepositoryImpl
 import me.him188.ani.app.data.repository.player.PlaybackHistorySyncer
 import me.him188.ani.app.data.repository.user.TokenRepository
 import me.him188.ani.app.data.repository.user.UserRepository
+import me.him188.ani.app.domain.media.selector.MediaSelectorEventSavePreferenceUseCase
+import me.him188.ani.app.domain.media.selector.eventHandling
 import me.him188.ani.app.platform.IosContext
 import me.him188.ani.app.platform.IosContextFiles
 import me.him188.ani.utils.io.SystemPath
 import me.him188.ani.utils.io.createDirectories
+import me.him188.ani.utils.io.deleteRecursively
 import me.him188.ani.utils.io.exists
 import me.him188.ani.utils.io.readText
 import me.him188.ani.utils.io.resolve
+import me.him188.ani.utils.io.writeText
+import me.him188.ani.utils.logging.logger
+import me.him188.ani.utils.logging.warn
 import org.koin.core.module.Module
 import org.koin.dsl.module
 
@@ -40,8 +55,13 @@ import org.koin.dsl.module
  * data/
  *   datastores/          所有账号共用: 播放器和弹幕设置, 数据源, 安装 ID 等
  *   current-account      当前账号的 ID
+ *   accounts.json        已添加的账号
  *   accounts/<ID>/       账号独有: 登录状态, 数据库 (收藏, 观看进度, 搜索历史等), 选源偏好
  * ```
+ *
+ * 目录 ID 只使用一次: 移除账号后, 同一用户再次登录会使用新的目录.
+ *
+ * 必须在主线程使用.
  *
  * 共用的数据由 [deviceContext] 的 [dataStores] 提供, 账号独有的数据由 [createAccountContext] 的上下文提供.
  */
@@ -53,13 +73,95 @@ internal class TvAccountStorage(
 
     private val currentAccountFile = dataDir.resolve("current-account")
 
+    private val accountsFile = dataDir.resolve("accounts.json")
+
+    // 同一个文件在进程内只能有一个 DataStore, 切换回之前的账号时必须使用原来的实例
+    private val accountStores = mutableMapOf<String, PlatformDataStoreManager>()
+
+    /** 进程内已经打开的数据库. 重新使用同一实例, 避免对同一文件打开多个连接池. */
+    val openedDatabases = mutableMapOf<String, AniDatabase>()
+
     /** 当前账号的 ID. 从未选择过账号时为 [GUEST_ACCOUNT_ID]. */
-    val currentAccountId: String
+    var currentAccountId: String
         get() = if (currentAccountFile.exists()) {
             currentAccountFile.readText().trim().takeIf(::isValidId) ?: GUEST_ACCOUNT_ID
         } else {
             GUEST_ACCOUNT_ID
         }
+        set(value) {
+            require(isValidId(value)) { "Invalid account id: $value" }
+            currentAccountFile.writeText(value)
+        }
+
+    /** 已添加的账号, 按添加顺序. 总是包含当前账号. */
+    val accounts: List<TvSavedAccount>
+        get() {
+            val saved = readAccounts()
+            val currentId = currentAccountId
+            return if (saved.any { it.id == currentId }) saved else saved + TvSavedAccount(currentId)
+        }
+
+    /** 添加账号, 或更新 ID 相同的账号. */
+    fun saveAccount(account: TvSavedAccount) {
+        val accounts = accounts
+        writeAccounts(
+            if (accounts.any { it.id == account.id }) {
+                accounts.map { if (it.id == account.id) account else it }
+            } else {
+                accounts + account
+            },
+        )
+    }
+
+    /** 删除账号的所有数据. 不能删除正在使用的账号. */
+    fun deleteAccount(accountId: String) {
+        require(isValidId(accountId)) { "Invalid account id: $accountId" }
+        writeAccounts(accounts.filter { it.id != accountId })
+        accountStores.remove(accountId)
+        openedDatabases.remove(accountId)
+        val dir = accountDir(accountId)
+        if (dir.exists()) dir.deleteRecursively()
+    }
+
+    fun newAccountId(): String = Uuid.random().toString()
+
+    fun getAccountStores(accountId: String): PlatformDataStoreManager =
+        accountStores.getOrPut(accountId) { createAccountContext(accountId).createPlatformDataStoreManager() }
+
+    private fun accountDir(accountId: String) = dataDir.resolve("accounts").resolve(accountId)
+
+    private fun readAccounts(): List<TvSavedAccount> {
+        if (!accountsFile.exists()) return emptyList()
+        return try {
+            Json.parseToJsonElement(accountsFile.readText()).jsonArray.map { element ->
+                val fields = element.jsonObject
+                fun string(name: String) = fields[name]?.jsonPrimitive?.contentOrNull
+                TvSavedAccount(
+                    id = string("id")!!.also { require(isValidId(it)) },
+                    userId = string("userId"),
+                    name = string("name").orEmpty(),
+                    avatarUrl = string("avatarUrl"),
+                )
+            }
+        } catch (e: Exception) {
+            logger<TvAccountStorage>().warn(e) { "Failed to read saved accounts" }
+            emptyList()
+        }
+    }
+
+    private fun writeAccounts(accounts: List<TvSavedAccount>) {
+        val json = buildJsonArray {
+            for (account in accounts) {
+                addJsonObject {
+                    put("id", account.id)
+                    put("userId", account.userId)
+                    put("name", account.name)
+                    put("avatarUrl", account.avatarUrl)
+                }
+            }
+        }
+        accountsFile.writeText(json.toString())
+    }
 
     /** 创建账号的上下文. 数据库会保存到此上下文的 `dataDir`. */
     fun createAccountContext(accountId: String): IosContext {
@@ -67,7 +169,7 @@ internal class TvAccountStorage(
         return IosContext(
             IosContextFiles(
                 cacheDir = deviceContext.files.cacheDir,
-                dataDir = dataDir.resolve("accounts").resolve(accountId).apply { createDirectories() },
+                dataDir = accountDir(accountId).apply { createDirectories() },
             ),
         )
     }
@@ -80,15 +182,34 @@ internal class TvAccountStorage(
     }
 }
 
+class TvSavedAccount internal constructor(
+    val id: String,
+    /** 从未登录过时为 `null` */
+    val userId: String? = null,
+    /** 从未登录过时为空 */
+    val name: String = "",
+    val avatarUrl: String? = null,
+)
+
 /**
- * 覆盖上游的绑定, 使账号独有的 DataStore 保存到 [accountContext]. 必须在上游的 Koin 模块之后加载.
+ * 覆盖上游的绑定, 使用 [accountId] 独有的数据. 必须在上游的 Koin 模块之后加载.
  *
  * 上游增加了保存用户数据的 DataStore 时, 需要在这里增加对应的绑定.
  */
-internal fun accountModule(accountContext: IosContext): Module {
-    // 上游的 Context.dataStores 是进程内唯一的共用实例, 因此这里单独创建
-    val stores: PlatformDataStoreManager = accountContext.createPlatformDataStoreManager()
+internal fun accountModule(storage: TvAccountStorage, accountId: String): Module {
+    // 上游的 Context.dataStores 是进程内唯一的共用实例, 因此账号的 DataStore 单独创建
+    val stores = storage.getAccountStores(accountId)
     return module {
+        storage.openedDatabases[accountId]?.let { database -> single<AniDatabase> { database } }
+        // 上游的实现是 object, 会一直持有首次使用时的 EpisodePreferencesRepository, 切换账号后会写入之前的账号
+        single<MediaSelectorEventSavePreferenceUseCase> {
+            val repository = get<EpisodePreferencesRepository>()
+            MediaSelectorEventSavePreferenceUseCase { mediaSelector, subjectId ->
+                mediaSelector.eventHandling.run {
+                    savePreferenceOnSelect { repository.setMediaPreference(subjectId, it) }
+                }
+            }
+        }
         single<TokenRepository> { TokenRepository(stores.tokenStore) }
         single<UserRepository> {
             val api = get<AniApiProvider>()

@@ -16,6 +16,8 @@ import SwiftUI
 final class AccountModel {
     /// 没有登录时为 nil
     private(set) var user: TvUser?
+    /// 在这台电视上添加过的账号
+    private(set) var accounts: [TvSavedAccount] = []
 
     @ObservationIgnored
     private let application: TvApplication
@@ -29,44 +31,119 @@ final class AccountModel {
     func start() {
         guard account == nil else { return }
         account = TvAccount(application: application) { [weak self] user in
-            MainActor.assumeIsolated { self?.user = user }
+            MainActor.assumeIsolated {
+                self?.user = user
+                self?.reloadAccounts()
+            }
         }
     }
 
-    func logout() { account?.logout() }
+    func reloadAccounts() { accounts = application.accounts }
 }
 
+/// 这台电视上的账号. 选择其他账号会切换过去.
 struct AccountView: View {
     let application: TvApplication
+    let app: AppModel
     let model: AccountModel
 
     @State private var isLoginPresented = false
-    @State private var isLogoutPresented = false
+    @State private var isRemovePresented = false
+
+    private var current: TvSavedAccount? {
+        model.accounts.first { $0.id == application.accountId }
+    }
 
     var body: some View {
-        VStack(spacing: 40) {
-            if let user = model.user {
-                RemoteImage(url: user.avatarUrl ?? "")
-                    .frame(width: 200, height: 200)
-                    .clipShape(.circle)
-                Text(user.name).font(.title2)
-                Text("收藏和观看进度会自动同步").foregroundStyle(.secondary)
-                Button("退出登录", role: .destructive) { isLogoutPresented = true }
-            } else {
-                Image(systemName: "person.crop.circle").font(.system(size: 160)).foregroundStyle(.secondary)
-                Text("登录后可以与其他设备同步收藏和观看进度").foregroundStyle(.secondary)
-                Button("扫码登录") { isLoginPresented = true }
+        VStack(spacing: 60) {
+            ScrollView(.horizontal) {
+                HStack(alignment: .top, spacing: 60) {
+                    ForEach(model.accounts, id: \.id) { account in
+                        AccountButton(
+                            name: account.name.isEmpty ? "游客" : account.name,
+                            isCurrent: account.id == application.accountId
+                        ) {
+                            app.switchAccount(to: account.id)
+                        } image: {
+                            if let url = account.avatarUrl {
+                                RemoteImage(url: url)
+                            } else {
+                                Image(systemName: "person.fill").font(.system(size: 80))
+                            }
+                        }
+                    }
+                    if model.user != nil {
+                        AccountButton(name: "添加账号", isCurrent: false) {
+                            isLoginPresented = true
+                        } image: {
+                            Image(systemName: "plus").font(.system(size: 80))
+                        }
+                    }
+                }
+                .padding(40)
+                .frame(minWidth: 1700)
             }
+            .scrollClipDisabled()
+            .focusSection()
+
+            Text(message).foregroundStyle(.secondary)
+
+            HStack(spacing: 40) {
+                if model.user == nil {
+                    Button(current?.userId == nil ? "扫码登录" : "重新登录") { isLoginPresented = true }
+                }
+                if current?.userId != nil || model.accounts.count > 1 {
+                    Button("移除当前账号", role: .destructive) { isRemovePresented = true }
+                }
+            }
+            .focusSection()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .fullScreenCover(isPresented: $isLoginPresented) {
-            QrLoginView(application: application)
+        .onAppear { model.reloadAccounts() }
+        .fullScreenCover(isPresented: $isLoginPresented, onDismiss: model.reloadAccounts) {
+            QrLoginView(application: application) { accountID in
+                app.switchAccount(to: accountID)
+            }
         }
-        .confirmationDialog("退出登录？", isPresented: $isLogoutPresented, titleVisibility: .visible) {
-            Button("退出登录", role: .destructive) { model.logout() }
+        .confirmationDialog("移除当前账号？", isPresented: $isRemovePresented, titleVisibility: .visible) {
+            Button("移除", role: .destructive) { app.removeCurrentAccount() }
         } message: {
-            Text("本机的观看记录会保留")
+            Text("会删除此账号保存在这台电视上的登录状态和观看记录。已同步到服务器的数据不受影响。")
         }
+    }
+
+    private var message: String {
+        if model.user != nil { return "收藏和观看进度会自动同步" }
+        return current?.userId == nil ? "登录后可以与其他设备同步收藏和观看进度" : "登录已过期"
+    }
+}
+
+private struct AccountButton<Content: View>: View {
+    let name: String
+    let isCurrent: Bool
+    let action: () -> Void
+    @ViewBuilder let image: Content
+
+    var body: some View {
+        VStack(spacing: 24) {
+            Button(action: action) {
+                image
+                    .frame(width: 200, height: 200)
+                    .background(.quaternary)
+                    .clipShape(.circle)
+            }
+            .buttonStyle(.plain)
+            .buttonBorderShape(.circle)
+            .accessibilityLabel(name)
+            Label {
+                Text(name).lineLimit(1)
+            } icon: {
+                if isCurrent { Image(systemName: "checkmark.circle.fill") }
+            }
+            .font(.callout)
+            .foregroundStyle(isCurrent ? .primary : .secondary)
+        }
+        .frame(width: 260)
     }
 }
 
@@ -112,6 +189,8 @@ private final class QrLoginModel {
 
 struct QrLoginView: View {
     let application: TvApplication
+    /// 参数为登录成功的账号的 ID, 可能不是当前账号
+    let onLogin: (String) -> Void
 
     @State private var model = QrLoginModel()
     @Environment(\.dismiss) private var dismiss
@@ -146,7 +225,9 @@ struct QrLoginView: View {
         .onAppear { model.start(application: application) }
         .onDisappear { model.close() }
         .onChange(of: model.state?.status) { _, status in
-            if status == .approved { dismiss() }
+            guard status == .approved, let accountID = model.state?.accountId else { return }
+            dismiss()
+            onLogin(accountID)
         }
     }
 

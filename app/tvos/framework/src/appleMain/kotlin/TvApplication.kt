@@ -9,8 +9,12 @@
 
 package me.him188.ani.tvos
 
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.io.files.SystemFileSystem
 import me.him188.ani.app.data.persistent.dataStores
 import me.him188.ani.app.data.repository.player.PlaybackHistorySyncer
@@ -41,33 +45,55 @@ import me.him188.ani.utils.io.resolve
 import me.him188.ani.utils.logging.IosLoggingConfigurator
 import org.koin.core.Koin
 import org.koin.core.context.startKoin
+import org.koin.core.context.stopKoin
 import org.koin.dsl.module
 
-/** 启动后的 App 服务. 整个进程只应创建一个, 见 [startTvApplication]. */
+/**
+ * 一个账号的 App 服务. 同一时间只能有一个, 见 [startTvApplication].
+ *
+ * 切换账号会停止当前的服务并创建新的 [TvApplication], 见 [TvAccountSwitcher].
+ */
 class TvApplication internal constructor(
     val koin: Koin,
     val scope: CoroutineScope,
+    val accountId: String,
+    internal val storage: TvAccountStorage,
 ) {
+    val accounts: List<TvSavedAccount> get() = storage.accounts
+
     /** 从服务器取得其他设备的观看进度, 并上传本机的. App 回到前台时调用. 没有登录时不做任何事. */
     fun syncPlayHistory() = koin.get<PlaybackHistorySyncer>().requestSync()
+
+    /** 停止所有服务. 之后不能再使用此实例. */
+    internal suspend fun stop() {
+        // 上游的部分服务使用自己的 CoroutineScope, 停止后仍可能读取数据库, 因此不关闭数据库
+        withTimeoutOrNull(5.seconds) { scope.coroutineContext.job.cancelAndJoin() }
+        stopKoin()
+    }
 }
 
 /**
- * 使用上次的账号启动数据库, 设置, 网络和登录等服务. 必须在使用其他服务前调用一次.
+ * 使用上次的账号启动数据库, 设置, 网络和登录等服务. 必须在使用其他服务前调用, 整个进程只能调用一次.
  *
  * tvOS 不允许 App 写入 Application Support, 只能写入 Caches, 因此所有数据都保存在 Caches 中.
  * 系统空间不足时可能会在 App 未运行时清除这些数据, 包括登录状态.
  */
 fun startTvApplication(): TvApplication {
-    val scope = createAppRootCoroutineScope()
     val storage = TvAccountStorage(
         cacheDir = SystemCacheDir.resolve("cache").apply { createDirectories() },
         dataDir = SystemCacheDir.resolve("data").apply { createDirectories() },
     )
     val deviceContext = storage.deviceContext
     IosLoggingConfigurator.configure(deviceContext.files.logsDir.path, SystemFileSystem)
+    return startTvApplication(storage)
+}
 
-    val accountContext = storage.createAccountContext(storage.currentAccountId)
+/** 启动 [TvAccountStorage.currentAccountId] 的服务. */
+internal fun startTvApplication(storage: TvAccountStorage): TvApplication {
+    val scope = createAppRootCoroutineScope()
+    val deviceContext = storage.deviceContext
+    val accountId = storage.currentAccountId
+    val accountContext = storage.createAccountContext(accountId)
     // Context.dataStores 是进程内唯一的实例, 由首次访问的 Context 决定位置. 先访问一次, 使它保存在共用目录.
     val sharedStores = deviceContext.dataStores
     check(accountContext.dataStores === sharedStores) { "Context.dataStores must be shared by all accounts" }
@@ -75,8 +101,9 @@ fun startTvApplication(): TvApplication {
     val koin = startKoin {
         modules(getCommonKoinModule({ accountContext }, scope, enableMediaCache = false))
         modules(getTvosModules(deviceContext))
-        modules(accountModule(accountContext))
+        modules(accountModule(storage, accountId))
     }.startCommonKoinModule(accountContext, scope).koin
+    storage.openedDatabases[accountId] = koin.get()
 
     scope.launch {
         // 没有 BT 引擎, 自动选源必须优先在线源
@@ -84,7 +111,7 @@ fun startTvApplication(): TvApplication {
             if (preferKind == MediaSourceKind.WEB) this else copy(preferKind = MediaSourceKind.WEB)
         }
     }
-    return TvApplication(koin, scope)
+    return TvApplication(koin, scope, accountId, storage)
 }
 
 private fun getTvosModules(context: IosContext) = module {

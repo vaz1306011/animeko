@@ -14,7 +14,11 @@ import SwiftUI
 ///
 /// 启动参数 `-subjectID <id>` 会直接打开条目详情, 同时有 `-episodeID <id>` 时直接播放.
 struct RootView: View {
+    /// 启动参数只在 App 启动时处理一次, 切换账号时跳过
+    private static var hasOpenedLaunchArguments = false
+
     let application: TvApplication
+    let app: AppModel
 
     @State private var tab = AppTab.exploration
     @State private var schedule: ScheduleModel
@@ -25,8 +29,9 @@ struct RootView: View {
     @State private var launchEpisode: EpisodeRoute?
     @Environment(\.scenePhase) private var scenePhase
 
-    init(application: TvApplication) {
+    init(application: TvApplication, app: AppModel) {
         self.application = application
+        self.app = app
         _schedule = State(initialValue: ScheduleModel(application: application))
         _collection = State(initialValue: CollectionModel(application: application))
         _exploration = State(initialValue: ExplorationModel(application: application))
@@ -48,7 +53,7 @@ struct RootView: View {
                 CollectionView(model: collection, isLoggedIn: account.user != nil)
                     .tabItem { Label("追番", systemImage: "star") }
                     .tag(AppTab.collection)
-                AccountView(application: application, model: account)
+                AccountView(application: application, app: app, model: account)
                     .tabItem { Label("我的", systemImage: "person.crop.circle") }
                     .tag(AppTab.account)
             }
@@ -70,6 +75,8 @@ struct RootView: View {
     }
 
     private func openLaunchArguments() {
+        guard !Self.hasOpenedLaunchArguments else { return }
+        Self.hasOpenedLaunchArguments = true
         let subjectID = Int32(clamping: UserDefaults.standard.integer(forKey: "subjectID"))
         let episodeID = Int32(clamping: UserDefaults.standard.integer(forKey: "episodeID"))
         guard subjectID != 0 else { return }
