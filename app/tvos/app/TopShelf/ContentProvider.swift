@@ -9,7 +9,7 @@
 
 import TVServices
 
-/// App 位于主屏幕第一行并被选中时, 在屏幕上方显示最近播放的条目.
+/// App 位于主屏幕第一行并被选中时, 在屏幕上方显示可以继续看的条目.
 final class ContentProvider: TVTopShelfContentProvider {
     override func loadTopShelfContent() async -> (any TVTopShelfContent)? {
         let entries = TopShelfStore.entries
