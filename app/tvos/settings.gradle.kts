@@ -37,3 +37,4 @@ dependencyResolutionManagement {
 include(":mediamp")
 include(":base")
 include(":core")
+include(":framework")
