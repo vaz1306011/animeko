@@ -36,8 +36,7 @@ import me.him188.ani.app.domain.media.resolver.ApiVideoMediaResolver
 import me.him188.ani.app.domain.media.resolver.HttpStreamingMediaResolver
 import me.him188.ani.app.domain.media.resolver.MediaResolver
 import me.him188.ani.app.domain.media.resolver.PageSourceMediaResolver
-import me.him188.ani.app.domain.media.resolver.PreparedMediaResolver
-import me.him188.ani.app.domain.media.resolver.VideoAvailabilityChecker
+import me.him188.ani.app.domain.media.resolver.PlaybackPreparation
 import me.him188.ani.app.domain.media.selector.FastestMediaAutoSelectUseCase
 import me.him188.ani.app.domain.media.selector.MediaSelectorAutoSelectUseCase
 import me.him188.ani.app.domain.mediasource.web.captcha.CaptchaBrowserFactory
@@ -137,9 +136,6 @@ private fun getTvosModules(context: IosContext, scope: CoroutineScope) = module 
     single<PermissionManager> { GrantedPermissionManager }
     single<CaptchaBrowserFactory> { UnsupportedCaptchaBrowserFactory }
     single<ImageCaptchaRecognizer> { UnsupportedImageCaptchaRecognizer }
-    single<HlsPlaybackPreparer> {
-        CachedVideoPlaybackPreparer(IFrameHlsPlaybackPreparer(PlatformHlsPlaybackPreparer(get()), get()), get())
-    }
     single<GetVideoScaffoldConfigUseCase> {
         val settings = get<SettingsRepository>()
         // 上游的 PlayerSession 只在 autoSkipOpEd 或过滤广告时使用 HlsPlaybackPreparer, 而进度条预览和视频缓存总是需要它.
@@ -167,22 +163,29 @@ private fun getTvosModules(context: IosContext, scope: CoroutineScope) = module 
         )
     }
     single {
-        PreparedMediaResolver(
-            MediaResolver.from(
+        PlaybackPreparation(
+            resolverDelegate = MediaResolver.from(
                 listOf(
                     HttpStreamingMediaResolver(),
                     ApiVideoMediaResolver(get<MediaSourceManager>().apiVideoResolverLoader),
                     PageSourceMediaResolver(get<MediaSourceManager>().webVideoMatcherLoader, get()),
                 ),
             ),
+            preparerDelegate = CachedVideoPlaybackPreparer(
+                IFrameHlsPlaybackPreparer(PlatformHlsPlaybackPreparer(get()), get()), get(),
+            ),
+            httpClientProvider = get(),
+            getConfig = get(),
+            getSourceInstances = get(),
         )
     }
-    single<MediaResolver> { get<PreparedMediaResolver>() }
+    single<MediaResolver> { get<PlaybackPreparation>().resolver }
+    single<HlsPlaybackPreparer> { get<PlaybackPreparation>().preparer }
     single {
         FastestMediaAutoSelectUseCase(
             manualSources = get(),
-            resolver = get(),
-            availabilityChecker = VideoAvailabilityChecker(get()),
+            preparation = get(),
+            playHistory = get(),
             getSettings = get(),
             getSourceTiers = get(),
         )

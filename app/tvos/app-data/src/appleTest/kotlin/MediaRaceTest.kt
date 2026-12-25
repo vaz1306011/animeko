@@ -19,11 +19,6 @@ import kotlinx.coroutines.test.runTest
 import me.him188.ani.app.data.models.preference.MediaPreference
 import me.him188.ani.app.data.models.preference.MediaSelectorSettings
 import me.him188.ani.app.domain.media.fetch.MediaSourceFetchState
-import me.him188.ani.app.domain.media.player.data.MediaDataProvider
-import me.him188.ani.app.domain.media.resolver.EpisodeMetadata
-import me.him188.ani.app.domain.media.resolver.HttpStreamingMediaDataProvider
-import me.him188.ani.app.domain.media.resolver.MediaResolver
-import me.him188.ani.app.domain.media.resolver.PreparedMediaResolver
 import me.him188.ani.app.domain.media.selector.MatchMetadata.EpisodeMatchKind
 import me.him188.ani.app.domain.media.selector.MatchMetadata.SubjectMatchKind
 import me.him188.ani.datasources.api.DefaultMedia
@@ -35,29 +30,35 @@ import me.him188.ani.datasources.api.source.MediaSourceLocation
 import me.him188.ani.datasources.api.topic.EpisodeRange
 import me.him188.ani.datasources.api.topic.FileSize
 import me.him188.ani.datasources.api.topic.ResourceLocation
-import org.openani.mediamp.source.MediaData
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
-import kotlin.test.assertSame
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
 class MediaRaceTest {
     private val selected = MutableStateFlow<Media?>(null)
     private val attempts = mutableListOf<String>()
+    private val playbacks = mutableListOf<Playback>()
+
+    private class Playback(val id: String) : AutoCloseable {
+        var isClosed = false
+        override fun close() {
+            isClosed = true
+        }
+    }
 
     /** @param delays 各个资源解析所需的毫秒数, 负数表示失败, 没有则永不完成 */
     private suspend fun TestScope.race(
         snapshots: MutableStateFlow<MediaAutoSelectSnapshot>,
         vararg delays: Pair<String, Long>,
-        preferred: List<MediaRace.Preferred> = emptyList(),
+        preferred: List<PreferredChannel> = emptyList(),
         includeOthers: Boolean = true,
-    ): MediaRace.Result = MediaRace(preferred, includeOthers, timeout = 15.seconds) { media, _ ->
+    ): MediaRace.Result<Playback> = MediaRace(preferred, includeOthers, timeout = 15.seconds) { media, _ ->
         attempts += media.mediaId
         val time = delays.toMap()[media.mediaId] ?: awaitCancellation()
         delay(if (time < 0) -time else time)
-        if (time < 0) null else provider(media.mediaId)
+        if (time < 0) null else Playback(media.mediaId).also { playbacks += it }
     }.run(snapshots, selected)
 
     @Test
@@ -66,7 +67,7 @@ class MediaRaceTest {
             MutableStateFlow(snapshot(source("a", media("a1")), source("b", media("b1")), source("c", media("c1")))),
             "a1" to 3000, "b1" to 500,
         )
-        assertEquals("b1", assertIs<MediaRace.Result.Won>(result).candidate.result.mediaId)
+        assertEquals("b1", assertIs<MediaRace.Result.Won<Playback>>(result).candidate.result.mediaId)
         assertEquals(500, currentTime)
         assertEquals(setOf("a1", "b1", "c1"), attempts.toSet())
     }
@@ -77,7 +78,7 @@ class MediaRaceTest {
             MutableStateFlow(snapshot(source("a", state = MediaSourceFetchState.Working), source("b", media("b1")))),
             "b1" to 500,
         )
-        assertEquals("b1", assertIs<MediaRace.Result.Won>(result).candidate.result.mediaId)
+        assertEquals("b1", assertIs<MediaRace.Result.Won<Playback>>(result).candidate.result.mediaId)
     }
 
     @Test
@@ -86,7 +87,7 @@ class MediaRaceTest {
             MutableStateFlow(snapshot(source("a", media("a1"), media("a2")))),
             "a1" to -100, "a2" to 200,
         )
-        assertEquals("a2", assertIs<MediaRace.Result.Won>(result).candidate.result.mediaId)
+        assertEquals("a2", assertIs<MediaRace.Result.Won<Playback>>(result).candidate.result.mediaId)
         assertEquals(listOf("a1", "a2"), attempts)
         assertEquals(300, currentTime)
     }
@@ -110,7 +111,7 @@ class MediaRaceTest {
             "a1" to 100, "a2" to 2000, "b1" to 100,
             preferred = listOf(preferred("a", "a2")),
         )
-        assertEquals("a2", assertIs<MediaRace.Result.Won>(result).candidate.result.mediaId)
+        assertEquals("a2", assertIs<MediaRace.Result.Won<Playback>>(result).candidate.result.mediaId)
     }
 
     @Test
@@ -120,9 +121,9 @@ class MediaRaceTest {
         )
         val order = listOf(preferred("a", "a1"), preferred("b", "b1"))
         val second = race(snapshots, "a1" to -500, "b1" to 1000, "c1" to 100, preferred = order)
-        assertEquals("b1", assertIs<MediaRace.Result.Won>(second).candidate.result.mediaId)
+        assertEquals("b1", assertIs<MediaRace.Result.Won<Playback>>(second).candidate.result.mediaId)
         val fastest = race(snapshots, "a1" to -500, "b1" to -1000, "c1" to 100, preferred = order)
-        assertEquals("c1", assertIs<MediaRace.Result.Won>(fastest).candidate.result.mediaId)
+        assertEquals("c1", assertIs<MediaRace.Result.Won<Playback>>(fastest).candidate.result.mediaId)
     }
 
     @Test
@@ -132,7 +133,7 @@ class MediaRaceTest {
             "b1" to 100,
             preferred = listOf(preferred("a", "a1", wait = 5.seconds)),
         )
-        assertEquals("b1", assertIs<MediaRace.Result.Won>(result).candidate.result.mediaId)
+        assertEquals("b1", assertIs<MediaRace.Result.Won<Playback>>(result).candidate.result.mediaId)
         assertEquals(5000, currentTime)
     }
 
@@ -143,7 +144,7 @@ class MediaRaceTest {
             "a1" to 1000, "b1" to 100,
             preferred = listOf(preferred("a", "a1")),
         )
-        assertEquals("a1", assertIs<MediaRace.Result.Won>(result).candidate.result.mediaId)
+        assertEquals("a1", assertIs<MediaRace.Result.Won<Playback>>(result).candidate.result.mediaId)
     }
 
     @Test
@@ -172,27 +173,18 @@ class MediaRaceTest {
     }
 
     @Test
-    fun `prepared result is used once and only for the same media`() = runTest {
-        val fresh = provider("fresh")
-        val prepared = provider("prepared")
-        val resolver = PreparedMediaResolver(
-            object : MediaResolver {
-                override fun supports(media: Media) = true
-                override suspend fun resolve(media: Media, episode: EpisodeMetadata): MediaDataProvider<MediaData> = fresh
-            },
+    fun `closes prepared playbacks that are not used`() = runTest {
+        val result = race(
+            MutableStateFlow(snapshot(source("a", media("a1")), source("b", media("b1")))),
+            "a1" to 1000, "b1" to 100,
+            preferred = listOf(preferred("a", "a1")),
         )
-        val episode = EpisodeMetadata("", null, EpisodeSort(1))
-        resolver.prepare(media("a"), prepared)
-        assertSame(prepared, resolver.resolve(media("a"), episode))
-        assertSame(fresh, resolver.resolve(media("a"), episode))
-        resolver.prepare(media("a"), prepared)
-        assertSame(fresh, resolver.resolve(media("b"), episode))
+        assertEquals("a1", assertIs<MediaRace.Result.Won<Playback>>(result).playback.id)
+        assertEquals(mapOf("a1" to false, "b1" to true), playbacks.associate { it.id to it.isClosed })
     }
 
     private fun preferred(sourceId: String, alliance: String, wait: Duration = 15.seconds) =
-        MediaRace.Preferred(SourceChannel(sourceId, alliance), wait)
-
-    private fun provider(id: String) = HttpStreamingMediaDataProvider("https://example.com/$id.m3u8", id)
+        PreferredChannel(SourceChannel(sourceId, alliance), wait)
 
     private class Source(val id: String, val state: MediaSourceFetchState, val media: List<Media>)
 
