@@ -37,6 +37,51 @@ extension TvCollectionType {
     }
 }
 
+extension TvSubjectPage {
+    /// 正在刷新已经显示的条目. 没有条目时由 `LoadStatusView` 显示加载状态.
+    var isRefreshingItems: Bool { isRefreshing && !items.isEmpty }
+}
+
+extension View {
+    /// 刷新时在右上角显示提示, 刷新失败时短暂显示原因.
+    func refreshStatus(isRefreshing: Bool, error: TvLoadError?) -> some View {
+        modifier(RefreshStatusModifier(isRefreshing: isRefreshing, error: error))
+    }
+}
+
+private struct RefreshStatusModifier: ViewModifier {
+    let isRefreshing: Bool
+    let error: TvLoadError?
+
+    @State private var failureMessage: String?
+
+    func body(content: Content) -> some View {
+        content
+            .overlay(alignment: .topTrailing) {
+                if isRefreshing || failureMessage != nil {
+                    HStack(spacing: 16) {
+                        if isRefreshing { ProgressView() }
+                        Text(isRefreshing ? "正在刷新" : failureMessage ?? "").font(.caption)
+                    }
+                    .padding(.horizontal, 32)
+                    .padding(.vertical, 16)
+                    .background(.regularMaterial, in: .capsule)
+                    .transition(.opacity)
+                }
+            }
+            .animation(.default, value: isRefreshing)
+            .animation(.default, value: failureMessage)
+            .onChange(of: isRefreshing) { _, isRefreshing in
+                failureMessage = isRefreshing ? nil : error?.message
+            }
+            .task(id: failureMessage) {
+                guard failureMessage != nil else { return }
+                try? await Task.sleep(for: .seconds(4))
+                if !Task.isCancelled { failureMessage = nil }
+            }
+    }
+}
+
 /// 加载网络图片, 加载前和失败时显示占位背景.
 struct RemoteImage: View {
     let url: String

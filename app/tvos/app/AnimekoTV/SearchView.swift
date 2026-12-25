@@ -14,11 +14,16 @@ import SwiftUI
 @Observable
 final class SearchModel {
     private(set) var page: TvSubjectPage?
+    private(set) var isRefreshing = false
+    private(set) var refreshError: TvLoadError?
 
     @ObservationIgnored
     private let application: TvApplication
     @ObservationIgnored
     private var pager: TvSubjectPager?
+    /// 刷新成功后替换 `pager`
+    @ObservationIgnored
+    private var refreshingPager: TvSubjectPager?
     @ObservationIgnored
     private var keywords = ""
 
@@ -30,6 +35,7 @@ final class SearchModel {
         let newKeywords = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard newKeywords != keywords else { return }
         keywords = newKeywords
+        cancelRefresh()
         pager?.close()
         pager = nil
         page = nil
@@ -45,15 +51,48 @@ final class SearchModel {
     func loadMore() { pager?.loadMore() }
 
     func retry() { pager?.retry() }
+
+    /// 重新搜索当前的关键词, 成功前保留之前的结果.
+    ///
+    /// 上游的搜索不支持 `TvSubjectPager.refresh`, 因此重新创建.
+    func refresh() {
+        guard let page, !page.items.isEmpty, !isRefreshing else { return }
+        isRefreshing = true
+        refreshError = nil
+        refreshingPager = TvSubjectCatalog(application: application).search(keywords: keywords) { [weak self] page in
+            MainActor.assumeIsolated { self?.updateRefreshed(page) }
+        }
+    }
+
+    private func updateRefreshed(_ page: TvSubjectPage) {
+        if isRefreshing {
+            if page.items.isEmpty {
+                if page.isLoading { return }
+                if let error = page.error {
+                    refreshError = error
+                    cancelRefresh()
+                    return
+                }
+            }
+            pager?.close()
+            pager = refreshingPager
+            refreshingPager = nil
+            isRefreshing = false
+        }
+        self.page = page
+    }
+
+    private func cancelRefresh() {
+        refreshingPager?.close()
+        refreshingPager = nil
+        isRefreshing = false
+    }
 }
 
 struct SearchView: View {
-    @State private var model: SearchModel
-    @State private var text = ""
+    let model: SearchModel
 
-    init(application: TvApplication) {
-        _model = State(initialValue: SearchModel(application: application))
-    }
+    @State private var text = ""
 
     var body: some View {
         ScrollView {
@@ -67,7 +106,10 @@ struct SearchView: View {
             }
         }
         .scrollClipDisabled()
+        // 只在焦点位于搜索结果时有效, 不影响系统键盘
+        .onPlayPauseCommand { model.refresh() }
         .searchable(text: $text, prompt: "搜索番剧")
+        .refreshStatus(isRefreshing: model.isRefreshing, error: model.refreshError)
         .task(id: text) {
             // 停止输入后才搜索
             try? await Task.sleep(for: .milliseconds(500))

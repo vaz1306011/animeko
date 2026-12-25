@@ -83,6 +83,12 @@ class TvScheduleLoader(
         }
     }
 
+    /** 重新加载今天的时间表. */
+    fun refresh() {
+        loadedDate = null
+        load()
+    }
+
     fun close() = scope.cancel()
 
     private fun AiringScheduleForDate.toTvDay(today: LocalDate, timeZone: TimeZone) = TvScheduleDay(

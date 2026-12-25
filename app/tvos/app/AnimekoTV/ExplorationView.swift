@@ -16,6 +16,9 @@ final class ExplorationModel {
     private(set) var histories: [TvPlayHistory] = []
     private(set) var followed: TvSubjectPage?
     private(set) var trending: TvSubjectPage?
+    private var isRefreshingFollowed = false
+
+    var isRefreshing: Bool { isRefreshingFollowed || trending?.isRefreshingItems == true }
 
     @ObservationIgnored
     private let application: TvApplication
@@ -35,12 +38,29 @@ final class ExplorationModel {
         historyObserver = TvPlayHistoryObserver(application: application) { [weak self] histories in
             MainActor.assumeIsolated { self?.histories = histories }
         }
-        let catalog = TvSubjectCatalog(application: application)
-        trendingPager = catalog.trending { [weak self] page in
+        trendingPager = TvSubjectCatalog(application: application).trending { [weak self] page in
             MainActor.assumeIsolated { self?.trending = page }
         }
-        followedPager = catalog.followed { [weak self] page in
-            MainActor.assumeIsolated { self?.followed = page }
+        loadFollowed()
+    }
+
+    /// 重新加载所有栏目, 完成前保留之前的内容.
+    func refresh() {
+        guard let trendingPager, !isRefreshing else { return }
+        application.syncPlayHistory()
+        trendingPager.refresh()
+        isRefreshingFollowed = true
+        loadFollowed()
+    }
+
+    /// 「在看」只在开始观察时从服务器更新, 因此刷新时需要重新创建.
+    private func loadFollowed() {
+        followedPager?.close()
+        followedPager = TvSubjectCatalog(application: application).followed { [weak self] page in
+            MainActor.assumeIsolated {
+                self?.followed = page
+                if !page.isLoading { self?.isRefreshingFollowed = false }
+            }
         }
     }
 
@@ -80,6 +100,7 @@ struct ExplorationView: View {
             .padding(.vertical, 40)
         }
         .scrollClipDisabled()
+        .refreshStatus(isRefreshing: model.isRefreshing, error: model.trending?.error)
     }
 }
 

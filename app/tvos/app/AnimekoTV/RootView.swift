@@ -21,6 +21,7 @@ struct RootView: View {
     let app: AppModel
 
     @State private var tab = AppTab.exploration
+    @State private var search: SearchModel
     @State private var schedule: ScheduleModel
     @State private var collection: CollectionModel
     @State private var exploration: ExplorationModel
@@ -32,6 +33,7 @@ struct RootView: View {
     init(application: TvApplication, app: AppModel) {
         self.application = application
         self.app = app
+        _search = State(initialValue: SearchModel(application: application))
         _schedule = State(initialValue: ScheduleModel(application: application))
         _collection = State(initialValue: CollectionModel(application: application))
         _exploration = State(initialValue: ExplorationModel(application: application))
@@ -42,7 +44,7 @@ struct RootView: View {
     var body: some View {
         NavigationStack(path: $path) {
             TabView(selection: $tab) {
-                SearchView(application: application)
+                SearchView(model: search)
                     .tabItem { Label("搜索", systemImage: "magnifyingglass") }
                     .tag(AppTab.search)
                 ExplorationView(model: exploration, isLoggedIn: account.user != nil)
@@ -58,6 +60,9 @@ struct RootView: View {
                     .tabItem { Label("我的", systemImage: "person.crop.circle") }
                     .tag(AppTab.account)
             }
+            // 加载时页面中可能没有可以获得焦点的内容, 因此由整个 TabView 处理, 焦点在标签栏时也有效.
+            // 搜索页的系统键盘用播放键切换键盘, 因此由搜索结果自己处理.
+            .onPlayPauseCommand(perform: tab == .search ? nil : refresh)
             .navigationDestination(for: SubjectRoute.self) { route in
                 SubjectDetailsView(application: application, route: route, isLoggedIn: account.user != nil)
                     .id(route)
@@ -74,6 +79,16 @@ struct RootView: View {
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { application.syncPlayHistory() }
+        }
+    }
+
+    /// 遥控器的播放键刷新当前分页.
+    private func refresh() {
+        switch tab {
+        case .exploration: exploration.refresh()
+        case .schedule: schedule.refresh()
+        case .collection: collection.refresh()
+        case .search, .account: break
         }
     }
 
