@@ -11,8 +11,10 @@
 | `:mediamp` | 播放器内核（AVFoundation） |
 | `:base` | 基础工具：平台、日志、IO、XML |
 | `:core` | 网络客户端、数据源、弹幕、BT 接口 |
+| `:framework` | 供 Xcode 使用的 `AnimekoKit.framework`，目前只包含播放器 |
+| `app/` | SwiftUI App 与 Xcode 工程 |
 
-尚未包含：`app/shared/app-data`（数据库、登录、选源等业务逻辑）、`torrent/pikpak`、SwiftUI 界面，以及供 Xcode 使用的 framework。
+尚未包含：`app/shared/app-data`（数据库、登录、选源等业务逻辑）、`torrent/pikpak`，以及播放测试视频以外的界面。
 
 ## 编译检查
 
@@ -21,6 +23,20 @@
 ```shell
 ./gradlew -p app/tvos :core:compileKotlinTvosArm64 :core:compileKotlinTvosSimulatorArm64
 ```
+
+## 运行 App
+
+需要 Xcode 及其 tvOS 模拟器（`xcodebuild -downloadPlatform tvOS`）和 JDK 21（`brew install openjdk@21`）。
+
+用 Xcode 打开 `app/AnimekoTV.xcodeproj`，选择 Apple TV 模拟器后运行。构建时会通过 `app/build-framework.sh` 自动编译 Kotlin framework。
+
+App 启动后播放 Apple 的公开 HLS 测试流，并在左上角显示 mediamp 回调的状态、进度和事件。添加启动参数 `-videoURL <url>` 可以播放其他视频。状态变化也会写入系统日志：
+
+```shell
+xcrun simctl spawn booted log stream --predicate 'subsystem == "org.openani.animeko.tvos"'
+```
+
+遥控器的播放和暂停由系统播放界面直接作用于 `AVPlayer`，mediamp 通过 KVO 得知变化。升级 mediamp 或 Kotlin 后，用遥控器暂停并确认状态变为 `PAUSED`，即可检查 KVO observer 是否正常。
 
 ## 合并上游更新
 
