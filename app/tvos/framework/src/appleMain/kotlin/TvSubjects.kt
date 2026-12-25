@@ -454,26 +454,23 @@ private fun SubjectCollectionInfo.isFinished(history: EpisodeHistory): Boolean {
  *
  * 条目已标记看过或抛弃, 全部看完, 或者正在等待更新时为 `null`.
  *
- * @param latest 条目最近播放的一集
+ * @param histories 条目的播放记录. 没有时根据收藏进度决定
  */
-internal fun SubjectCollectionInfo.findContinueWatching(
-    latest: TvPlayHistory,
-    histories: Map<Int, EpisodeHistory>,
-): TvPlayHistory? {
+internal fun SubjectCollectionInfo.findContinueWatching(histories: Map<Int, EpisodeHistory>): TvPlayHistory? {
     if (collectionType.isDoneOrDropped()) return null
+    val status = progressInfo.continueWatchingStatus
+    val canContinueByCollection = status is ContinueWatchingStatus.Continue ||
+            // 播放过但没有标记看过时, 不能从第一集重新开始
+            (status == ContinueWatchingStatus.Start && histories.isEmpty())
     val nextEpisodeId = findResumeEpisodeId(histories)
-        ?: findNextEpisodeIdByCollection()
-            .takeIf { progressInfo.continueWatchingStatus is ContinueWatchingStatus.Continue }
-        ?: return null
-    val history = histories[nextEpisodeId]?.takeIf { !isFinished(it) }
-    if (nextEpisodeId == latest.episodeId) return latest.takeIf { history != null }
+        ?: findNextEpisodeIdByCollection().takeIf { canContinueByCollection }
     val next = episodes.find { it.episodeId == nextEpisodeId } ?: return null
     return TvPlayHistory(
-        subject = latest.subject,
+        subject = subjectInfo.toTvSubject(),
         episodeId = next.episodeId,
         episodeSort = next.episodeInfo.sort.toString(),
         episodeName = next.episodeInfo.displayName,
-        progress = history?.playProgress ?: 0f,
+        progress = histories[next.episodeId]?.takeIf { !isFinished(it) }?.playProgress ?: 0f,
     )
 }
 

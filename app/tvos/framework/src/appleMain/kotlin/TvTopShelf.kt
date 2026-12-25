@@ -29,9 +29,11 @@ import kotlinx.coroutines.launch
 import me.him188.ani.app.data.models.player.EpisodeHistory
 import me.him188.ani.app.data.models.preference.NsfwMode
 import me.him188.ani.app.data.models.subject.SubjectCollectionInfo
+import me.him188.ani.app.data.persistent.database.AniDatabase
 import me.him188.ani.app.data.repository.player.EpisodePlayHistoryRepository
 import me.him188.ani.app.data.repository.subject.SubjectCollectionRepository
 import me.him188.ani.app.data.repository.user.SettingsRepository
+import me.him188.ani.datasources.api.topic.UnifiedCollectionType
 import me.him188.ani.utils.coroutines.childScope
 import me.him188.ani.utils.logging.logger
 import me.him188.ani.utils.logging.warn
@@ -45,7 +47,7 @@ class TvTopShelfItem(
 )
 
 /**
- * 观察主屏幕 Top Shelf 显示的内容: 最近播放并且还有剧集可以继续看的条目. 不再使用时必须 [close]. 回调在主线程执行.
+ * 观察主屏幕 Top Shelf 显示的内容: 播放过或在看, 并且还有剧集可以继续看的条目. 不再使用时必须 [close]. 回调在主线程执行.
  *
  * 与 App 内的列表相同, 只在用户选择直接显示时才包含 NSFW 条目.
  */
@@ -58,11 +60,13 @@ class TvTopShelfObserver(
 
     init {
         scope.launch(Dispatchers.Main) {
-            combine(
-                @OptIn(ExperimentalCoroutinesApi::class)
-                koin.get<EpisodePlayHistoryRepository>().flow.flatMapLatest { observeItems(it) },
-                koin.get<SettingsRepository>().nsfwModeFlow,
-            ) { items, nsfwMode ->
+            @OptIn(ExperimentalCoroutinesApi::class)
+            val candidates = combine(
+                koin.get<EpisodePlayHistoryRepository>().flow,
+                observeFollowed(),
+                ::Pair,
+            ).flatMapLatest { (histories, followed) -> observeCandidates(histories, followed) }
+            combine(candidates, koin.get<SettingsRepository>().nsfwModeFlow) { items, nsfwMode ->
                 // 无法确认是否为 NSFW 时也不显示
                 items.filter { nsfwMode == NsfwMode.DISPLAY || it.isNsfw == false }.take(MAX_COUNT).map { it.item }
             }.collect { onUpdate(it) }
@@ -74,14 +78,29 @@ class TvTopShelfObserver(
     /** @property isNsfw 条目加载失败时为 `null` */
     private class Candidate(val item: TvTopShelfItem, val isNsfw: Boolean?)
 
-    private fun observeItems(histories: List<EpisodeHistory>): Flow<List<Candidate>> {
-        val recent = histories.toRecentHistories(MAX_CANDIDATES)
-        if (recent.isEmpty()) return flowOf(emptyList())
-        return combine(recent.map { observeSubject(it.subject.id) }) { subjects ->
-            recent.zip(subjects.asList()).mapNotNull { (latest, subject) ->
-                if (subject == null) return@mapNotNull Candidate(TvTopShelfItem(latest, null), isNsfw = null)
-                val next = subject.findContinueWatching(latest, histories.ofSubject(subject))
-                    ?: return@mapNotNull null
+    /** 在看的条目的 ID 和收藏更新时间. */
+    private fun observeFollowed(): Flow<Map<Int, Long>> =
+        koin.get<AniDatabase>().subjectCollection()
+            .filterMostRecentUpdated(listOf(UnifiedCollectionType.DOING), MAX_CANDIDATES)
+            .map { subjects -> subjects.associate { it.subjectId to it.lastUpdated } }
+            .distinctUntilChanged()
+
+    /** 播放过的和在看的条目, 最近播放或更新收藏的在前. */
+    private fun observeCandidates(
+        histories: List<EpisodeHistory>,
+        followed: Map<Int, Long>,
+    ): Flow<List<Candidate>> {
+        val played = histories.toRecentHistories(MAX_CANDIDATES).associateBy { it.subject.id }
+        val playedAt = histories.groupBy { it.subjectId }.mapValues { (_, list) -> list.maxOf { it.updatedAtMillis } }
+        val subjectIds = (played.keys + followed.keys)
+            .sortedByDescending { maxOf(playedAt[it] ?: 0L, followed[it] ?: 0L) }
+        if (subjectIds.isEmpty()) return flowOf(emptyList())
+        return combine(subjectIds.map { observeSubject(it) }) { subjects ->
+            subjectIds.zip(subjects.asList()).mapNotNull { (subjectId, subject) ->
+                if (subject == null) {
+                    return@mapNotNull played[subjectId]?.let { Candidate(TvTopShelfItem(it, null), isNsfw = null) }
+                }
+                val next = subject.findContinueWatching(histories.ofSubject(subject)) ?: return@mapNotNull null
                 val backdropUrl = subject.subjectInfo.tmdbArt?.primaryBackdrop?.large
                 Candidate(TvTopShelfItem(next, backdropUrl), subject.subjectInfo.nsfw)
             }
@@ -112,7 +131,7 @@ class TvTopShelfObserver(
     private companion object {
         const val MAX_COUNT = 10
 
-        /** 其中看完的条目不显示, 因此需要多于 [MAX_COUNT] */
+        /** 播放过的和在看的条目各自的数量. 其中看完的条目不显示, 因此需要多于 [MAX_COUNT] */
         const val MAX_CANDIDATES = 20
         val logger = logger<TvTopShelfObserver>()
     }

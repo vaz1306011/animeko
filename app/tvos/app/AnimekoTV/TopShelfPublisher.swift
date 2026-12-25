@@ -10,7 +10,7 @@
 import AnimekoKit
 import TVServices
 
-/// 把最近播放的条目写入 Top Shelf.
+/// 把可以继续看的条目写入 Top Shelf.
 @MainActor
 final class TopShelfPublisher {
     private let application: TvApplication
