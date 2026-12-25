@@ -25,10 +25,7 @@ final class PlaybackSettingsModel {
         }
     }
 
-    func close() {
-        settings?.close()
-        settings = nil
-    }
+    deinit { settings?.close() }
 
     func toggle(_ option: TvPlaybackOption) {
         guard let state else { return }
@@ -39,61 +36,31 @@ final class PlaybackSettingsModel {
 }
 
 struct PlaybackSettingsView: View {
-    let application: TvApplication
-
     private static let options: [TvPlaybackOption] = [
         .autoPlayNext, .autoMarkWatched, .skipOpEd, .autoSwitchSource, .rememberSpeed,
     ]
 
-    @State private var model = PlaybackSettingsModel()
+    let model: PlaybackSettingsModel
 
     var body: some View {
-        ScrollView {
+        SettingsPage(title: "播放", systemImage: "play.rectangle.fill") {
             if let state = model.state {
-                VStack(spacing: 24) {
-                    ForEach(Self.options, id: \.self) { option in
-                        row(option, isEnabled: state.isEnabled(option: option))
+                ForEach(Self.options, id: \.self) { option in
+                    Toggle(isOn: Binding(
+                        get: { state.isEnabled(option: option) }, set: { _ in model.toggle(option) }
+                    )) {
+                        SettingsLabel(title: option.title, message: option.message)
                     }
-                    // 一直显示这一行, 否则插入时会丢失焦点
-                    Menu {
-                        ForEach(state.speedOptions.map(\.floatValue), id: \.self) { speed in
-                            Button { model.setSpeed(speed) } label: {
-                                if speed == state.speed {
-                                    Label(speed.speedText, systemImage: "checkmark")
-                                } else {
-                                    Text(speed.speedText)
-                                }
-                            }
-                        }
-                    } label: {
-                        LabeledContent("默认倍速", value: state.speed.speedText).padding(.vertical, 8)
-                    }
-                    .disabled(state.isEnabled(option: .rememberSpeed))
                 }
-                .frame(width: 1100)
-                .padding(40)
-                .frame(maxWidth: .infinity)
+                // 一直显示这一行, 否则插入时会丢失焦点
+                SettingsPicker(
+                    title: "默认倍速", systemImage: "gauge.with.needle",
+                    options: state.speedOptions.map(\.floatValue), selection: state.speed, text: \.speedText,
+                    onSelect: model.setSpeed
+                )
+                .disabled(state.isEnabled(option: .rememberSpeed))
             }
         }
-        .scrollClipDisabled()
-        .onAppear { model.start(application: application) }
-        .onDisappear { model.close() }
-    }
-
-    private func row(_ option: TvPlaybackOption, isEnabled: Bool) -> some View {
-        Button { model.toggle(option) } label: {
-            HStack(spacing: 40) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(option.title)
-                    Text(option.message).font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Text(isEnabled ? "开" : "关").foregroundStyle(.secondary)
-            }
-            .padding(.vertical, 8)
-        }
-        .accessibilityLabel(option.title)
-        .accessibilityValue(isEnabled ? "开" : "关")
     }
 }
 
