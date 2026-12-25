@@ -23,6 +23,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -146,13 +148,26 @@ class FastestMediaAutoSelectUseCase(
         val preloaded = synchronized(lock) {
             val round = currentRound
             currentRound = null
+            _finishedSelector.value = null
             preparation.clear()
             round?.preloaded
         }
         preloaded?.playback?.close()
     }
 
-    override suspend fun invoke(session: MediaFetchSession, mediaSelector: MediaSelector): MediaAutoSelectOutcome {
+    private val _finishedSelector = MutableStateFlow<MediaSelector?>(null)
+
+    /** 最近一次完成自动选源的 [MediaSelector]. 查询完毕后仍可能在准备资源, 完成后没有选择资源才表示没有可以播放的. */
+    val finishedSelector: StateFlow<MediaSelector?> = _finishedSelector.asStateFlow()
+
+    override suspend fun invoke(session: MediaFetchSession, mediaSelector: MediaSelector): MediaAutoSelectOutcome =
+        try {
+            select(session, mediaSelector)
+        } finally {
+            _finishedSelector.value = mediaSelector
+        }
+
+    private suspend fun select(session: MediaFetchSession, mediaSelector: MediaSelector): MediaAutoSelectOutcome {
         var previous: SourceChannel? = null
         val round = synchronized(lock) {
             currentRound?.also {

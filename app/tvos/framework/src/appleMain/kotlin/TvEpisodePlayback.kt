@@ -73,7 +73,7 @@ enum class TvVideoState {
     /** 正在查询数据源, 还没有选择资源 */
     SEARCHING,
 
-    /** 所有数据源都已查询完毕, 但没有可以自动选择的资源 */
+    /** 所有数据源都已查询完毕, 但没有可以播放的资源 */
     NO_MEDIA,
 
     /** 已选择资源, 正在取得视频地址 */
@@ -314,6 +314,7 @@ class TvEpisodePlayback(
         val selectedId: String?,
         val completedSourceCount: Int,
         val totalSourceCount: Int,
+        /** 是否已经查询完毕, 并且自动选源已经结束 */
         val isCompleted: Boolean,
     )
 
@@ -329,7 +330,8 @@ class TvEpisodePlayback(
             bundle.mediaSelector.filteredCandidates.onStart { emit(emptyList()) },
             bundle.mediaSelector.selected,
             completedCount,
-        ) { candidates, selected, completed ->
+            autoSelect.finishedSelector.map { it === bundle.mediaSelector }.distinctUntilChanged(),
+        ) { candidates, selected, completed, isAutoSelectFinished ->
             MediaState(
                 options = candidates.filterIsInstance<MaybeExcludedMedia.Included>()
                     .map { it.result }
@@ -347,7 +349,7 @@ class TvEpisodePlayback(
                 selectedId = selected?.mediaId,
                 completedSourceCount = completed,
                 totalSourceCount = sources.size,
-                isCompleted = completed == sources.size,
+                isCompleted = sources.isEmpty() || (completed == sources.size && isAutoSelectFinished),
             )
         }
     }
