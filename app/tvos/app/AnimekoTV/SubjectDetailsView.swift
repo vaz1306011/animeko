@@ -14,6 +14,8 @@ import SwiftUI
 @Observable
 final class SubjectDetailsModel {
     private(set) var details: TvSubjectDetails?
+    /// 返回此页面时会重新加载, 完成前保留之前的内容, 否则焦点会丢失
+    private(set) var relatedSubjects: [TvRelatedSubject] = []
     var error: TvLoadError?
     private(set) var isRefreshing = false
 
@@ -32,6 +34,9 @@ final class SubjectDetailsModel {
                     self?.isRefreshing = details.isRefreshing
                     self?.error = nil
                 }
+            },
+            onRelatedSubjects: { [weak self] subjects in
+                MainActor.assumeIsolated { self?.relatedSubjects = subjects }
             },
             onError: { [weak self] error in
                 MainActor.assumeIsolated {
@@ -83,6 +88,13 @@ struct SubjectDetailsView: View {
                 header
                 if let details = model.details {
                     EpisodeRow(details: details, isLoggedIn: isLoggedIn, play: play, setWatched: model.setWatched)
+                    if !model.relatedSubjects.isEmpty {
+                        SubjectRow(title: "关联条目") {
+                            ForEach(model.relatedSubjects, id: \.subject.id) { related in
+                                SubjectCard(subject: related.subject, caption: related.relation?.label)
+                            }
+                        }
+                    }
                 }
             }
             .padding(.vertical, 40)
