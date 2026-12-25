@@ -28,6 +28,9 @@ enum class TvPlaybackOption {
     /** 播放到 90% 时标记看过 */
     AUTO_MARK_WATCHED,
 
+    /** 播放到片头或片尾时提示跳过, 见 [TvOpEdSkipper] */
+    SKIP_OP_ED,
+
     /** 播放出错时换到其他数据源 */
     AUTO_SWITCH_SOURCE,
 
@@ -65,6 +68,7 @@ class TvPlaybackSettings(
                         enabledOptions = buildSet {
                             if (config.autoPlayNext) add(TvPlaybackOption.AUTO_PLAY_NEXT)
                             if (config.autoMarkDone) add(TvPlaybackOption.AUTO_MARK_WATCHED)
+                            if (config.autoSkipOpEd) add(TvPlaybackOption.SKIP_OP_ED)
                             if (config.autoSwitchMediaOnPlayerError) add(TvPlaybackOption.AUTO_SWITCH_SOURCE)
                             if (config.rememberPlaybackSpeed) add(TvPlaybackOption.REMEMBER_SPEED)
                         },
@@ -80,6 +84,7 @@ class TvPlaybackSettings(
         when (option) {
             TvPlaybackOption.AUTO_PLAY_NEXT -> copy(autoPlayNext = enabled)
             TvPlaybackOption.AUTO_MARK_WATCHED -> copy(autoMarkDone = enabled)
+            TvPlaybackOption.SKIP_OP_ED -> copy(autoSkipOpEd = enabled)
             TvPlaybackOption.AUTO_SWITCH_SOURCE -> copy(autoSwitchMediaOnPlayerError = enabled)
             TvPlaybackOption.REMEMBER_SPEED -> copy(rememberPlaybackSpeed = enabled)
         }
