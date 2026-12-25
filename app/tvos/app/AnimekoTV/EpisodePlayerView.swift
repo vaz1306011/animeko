@@ -437,7 +437,6 @@ struct EpisodePlayerView: View {
                 }
             }
         }
-        .foregroundStyle(.white)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
             // 没有按钮时也需要焦点, 否则遥控器的返回键会退出 App.
@@ -446,6 +445,8 @@ struct EpisodePlayerView: View {
                 Color.clear.focusable()
             }
         }
+        // 背景始终为黑色. 不能用 foregroundStyle 指定白色文字, 否则按钮获得焦点后, 文字与白色的按钮背景无法区分
+        .environment(\.colorScheme, .dark)
     }
 
     /// 首次加载时不显示, 否则它会自动获得焦点, 多按一次播放就会误切换到下一集
