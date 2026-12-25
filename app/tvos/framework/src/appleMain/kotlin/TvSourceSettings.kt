@@ -66,7 +66,7 @@ class TvPreferenceChoice internal constructor(
 
 /** 只有开和关的选源设置 */
 enum class TvSourceOption {
-    /** 有合适的资源时立即播放, 不等待所有数据源查询完成 */
+    /** 有合适的资源时立即播放, 不等待所有数据源查询完成. 使用最先可以播放的资源 */
     FAST_SELECT,
 
     /** 也使用没有识别到字幕的资源 */
@@ -80,7 +80,7 @@ class TvSourceSettingsState internal constructor(
     val sources: List<TvSource>,
     val subscriptions: List<TvSourceSubscription>,
     val isUpdating: Boolean,
-    /** 只等待优先数据源的秒数. -1 表示一直等待 */
+    /** 切换剧集时, 只等待上一集数据源的秒数. -1 表示一直等待 */
     val waitSeconds: Int,
     private val enabledOptions: Set<TvSourceOption>,
     private val preferences: Map<TvSourcePreference, List<TvPreferenceChoice>?>,
@@ -109,7 +109,7 @@ class TvSourceSettings(
     private val runningUpdates = MutableStateFlow(0)
 
     /** 单位为秒, -1 表示一直等待 */
-    val waitOptions: List<Int> = listOf(0, 3, 5, 8, 10, 15, -1)
+    val waitOptions: List<Int> = listOf(3, 5, 8, 10, 15, -1)
 
     init {
         scope.launch(Dispatchers.Main) {
@@ -142,7 +142,7 @@ class TvSourceSettings(
                     },
                     isUpdating = runningUpdates > 0,
                     waitSeconds = selector.fastSelectWebLowTierToleranceDuration.let {
-                        if (it.isInfinite()) -1 else it.inWholeSeconds.toInt()
+                        if (it.isInfinite()) -1 else it.inWholeSeconds.toInt().coerceAtLeast(waitOptions.first())
                     },
                     enabledOptions = buildSet {
                         if (selector.fastSelectWebKind) add(TvSourceOption.FAST_SELECT)

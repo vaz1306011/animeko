@@ -139,6 +139,8 @@ final class EpisodePlayerModel {
 
     func select(_ option: TvMediaOption) { playback?.selectOption(option: option) }
 
+    func clearManualSource() { playback?.clearManualSource() }
+
     func switchEpisode(_ episodeID: Int32) {
         skipTargetID = nil
         pendingSkips = 0
@@ -414,7 +416,10 @@ struct EpisodePlayerView: View {
         }
         .sheet(item: $picker) { picker in
             switch picker {
-            case .source: SourcePickerView(state: model.state, select: model.select)
+            case .source:
+                SourcePickerView(
+                    state: model.state, select: model.select, clearManualSource: model.clearManualSource
+                )
             case .episode:
                 EpisodePickerView(
                     episodes: episodes, currentID: model.state?.episodeId, select: model.switchEpisode
@@ -632,31 +637,51 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
 private struct SourcePickerView: View {
     let state: TvEpisodePlaybackState?
     let select: (TvMediaOption) -> Void
+    let clearManualSource: () -> Void
 
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
-            List(state?.options ?? [], id: \.id) { option in
-                Button {
-                    select(option)
-                    dismiss()
-                } label: {
-                    HStack {
+            List {
+                if state?.hasManualSource == true {
+                    Button {
+                        clearManualSource()
+                        dismiss()
+                    } label: {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(option.sourceName)
-                            Text([option.alliance, option.resolution, option.title]
-                                .filter { !$0.isEmpty }.joined(separator: " · "))
+                            Text("取消手动选择")
+                            Text("这部番剧恢复自动选源，不影响正在播放的视频")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
-                                .lineLimit(1)
                         }
-                        Spacer()
-                        if option.id == state?.selectedOptionId { Image(systemName: "checkmark") }
                     }
                 }
+                optionList
             }
             .navigationTitle("数据源")
+        }
+    }
+
+    private var optionList: some View {
+        ForEach(state?.options ?? [], id: \.id) { option in
+            Button {
+                select(option)
+                dismiss()
+            } label: {
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(option.sourceName)
+                        Text([option.alliance, option.resolution, option.title]
+                            .filter { !$0.isEmpty }.joined(separator: " · "))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    if option.id == state?.selectedOptionId { Image(systemName: "checkmark") }
+                }
+            }
         }
     }
 }
