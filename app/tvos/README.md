@@ -110,7 +110,7 @@ App 位于主屏幕第一行并被选中时，屏幕上方显示当前账号最�
 
 ## 弹幕
 
-加载、匹配、过滤和时间轴使用上游的 `EpisodeDanmakuLoader`。上游的绘制（`danmaku/ui`）依赖 Compose，因此由 `DanmakuHostView` 用 Core Animation 绘制，放置规则与上游相同。弹幕设置以 960dp 宽的屏幕为基准换算。
+加载、匹配、过滤和时间轴使用上游的 `EpisodeDanmakuLoader`。上游的绘制（`danmaku/ui`）依赖 Compose，因此由 `DanmakuHostView` 用 Core Animation 绘制，放置规则与上游相同。弹幕图片在后台线程生成并缓存，避免跳转后重新填充弹幕时卡住界面。弹幕设置以 960dp 宽的屏幕为基准换算。
 
 `TvDanmakuSettings` 读写上游的弹幕设置和屏蔽规则，各项的范围和每级的大小与 Android TV 版相同。「我的」中的设置和播放时向下轻扫出现的「弹幕」面板都可以调整。调整时，`DanmakuHostView` 会把屏幕上的弹幕留在原来的位置，只移除放不下的。
 
