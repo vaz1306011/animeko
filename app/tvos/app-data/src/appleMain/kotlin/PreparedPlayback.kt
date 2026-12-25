@@ -90,8 +90,10 @@ class PlaybackPreparation(
     private val getConfig: GetVideoScaffoldConfigUseCase,
     private val getSourceInstances: GetMediaSourceInstancesUseCase,
 ) {
-    private val resolved = MutableStateFlow<PreparedPlayback?>(null)
-    private val opened = MutableStateFlow<PreparedPlayback?>(null)
+    /** @param isResolved 是否已经由 [resolver] 返回, 正在等待 [preparer] */
+    private class HandedOff(val playback: PreparedPlayback, val isResolved: Boolean)
+
+    private val handedOff = MutableStateFlow<HandedOff?>(null)
 
     /**
      * 解析 [media], 并取得播放列表或视频的开头.
@@ -122,25 +124,26 @@ class PlaybackPreparation(
 
     /** 供接下来播放 [playback] 的资源时使用. */
     fun handOff(playback: PreparedPlayback) {
-        opened.getAndUpdate { null }?.close()
-        resolved.getAndUpdate { playback }?.close()
+        handedOff.getAndUpdate { HandedOff(playback, isResolved = false) }?.playback?.close()
     }
 
     /** 关闭没有使用的结果. */
     fun clear() {
-        resolved.getAndUpdate { null }?.close()
-        opened.getAndUpdate { null }?.close()
+        handedOff.getAndUpdate { null }?.playback?.close()
     }
 
     val resolver: MediaResolver = object : MediaResolver by resolverDelegate {
         override suspend fun resolve(media: Media, episode: EpisodeMetadata): MediaDataProvider<MediaData> {
-            val playback = resolved.getAndUpdate { null } ?: return resolverDelegate.resolve(media, episode)
-            if (playback.media.mediaId != media.mediaId) {
+            val current = handedOff.value
+            if (current == null || current.isResolved) return resolverDelegate.resolve(media, episode)
+            val playback = current.playback
+            val isMatched = playback.media.mediaId == media.mediaId
+            // 失败时说明它已经由 clear 或 handOff 关闭
+            if (handedOff.compareAndSet(current, if (isMatched) HandedOff(playback, isResolved = true) else null)) {
+                if (isMatched) return playback.provider
                 playback.close()
-                return resolverDelegate.resolve(media, episode)
             }
-            opened.getAndUpdate { playback }?.close()
-            return playback.provider
+            return resolverDelegate.resolve(media, episode)
         }
     }
 
@@ -150,7 +153,8 @@ class PlaybackPreparation(
             options: HlsPlaybackOptions,
             startPositionHintMillis: Long?,
         ): HlsPlaybackPreparerResult {
-            val playback = opened.getAndUpdate { null }
+            val current = handedOff.value?.takeIf { it.isResolved }
+            val playback = current?.takeIf { handedOff.compareAndSet(it, null) }?.playback
             val video = playback?.video
             if (video != null && video.source.uri == data.uri && video.source.headers == data.headers &&
                 video.options == options

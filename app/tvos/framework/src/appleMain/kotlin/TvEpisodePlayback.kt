@@ -273,7 +273,7 @@ class TvEpisodePlayback(
         callbackJob.cancel()
         preloadJob.cancel()
         // 立即释放, 而不是在下面的协程中, 否则会清除下一轮播放的状态
-        autoSelect.startRound()
+        autoSelect.endRound()
         application.scope.launch(Dispatchers.Main) {
             try {
                 withContext(Dispatchers.Default) { playState.onClose() }

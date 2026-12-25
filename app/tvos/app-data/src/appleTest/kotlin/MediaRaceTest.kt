@@ -54,7 +54,8 @@ class MediaRaceTest {
         vararg delays: Pair<String, Long>,
         preferred: List<PreferredChannel> = emptyList(),
         includeOthers: Boolean = true,
-    ): MediaRace.Result<Playback> = MediaRace(preferred, includeOthers, timeout = 15.seconds) { media, _ ->
+        preferredFirst: Boolean = false,
+    ): MediaRace.Result<Playback> = MediaRace(preferred, includeOthers, timeout = 15.seconds, preferredFirst) { media, _ ->
         attempts += media.mediaId
         val time = delays.toMap()[media.mediaId] ?: awaitCancellation()
         delay(if (time < 0) -time else time)
@@ -156,6 +157,39 @@ class MediaRaceTest {
         )
         assertEquals(MediaRace.Result.NoneAvailable, result)
         assertEquals(listOf("a1"), attempts)
+    }
+
+    @Test
+    fun `preferred first does not try others when preferred is available`() = runTest {
+        val result = race(
+            MutableStateFlow(snapshot(source("a", media("a1")), source("b", media("b1")), source("c", media("c1")))),
+            "a1" to 1000, "b1" to 100, "c1" to 100,
+            preferred = listOf(preferred("a", "a1"), preferred("b", "b1")), preferredFirst = true,
+        )
+        assertEquals("a1", assertIs<MediaRace.Result.Won<Playback>>(result).candidate.result.mediaId)
+        assertEquals(listOf("a1"), attempts)
+    }
+
+    @Test
+    fun `preferred first tries others after preferred failed`() = runTest {
+        val result = race(
+            MutableStateFlow(snapshot(source("a", media("a1")), source("b", media("b1")), source("c", media("c1")))),
+            "a1" to -1000, "b1" to 300, "c1" to 100,
+            preferred = listOf(preferred("a", "a1")), preferredFirst = true,
+        )
+        assertEquals("c1", assertIs<MediaRace.Result.Won<Playback>>(result).candidate.result.mediaId)
+        assertEquals(1100, currentTime)
+    }
+
+    @Test
+    fun `preferred first gives up others after the timeout`() = runTest {
+        val result = race(
+            MutableStateFlow(snapshot(source("a", media("a1")), source("b", media("b1")))),
+            "a1" to -1000,
+            preferred = listOf(preferred("a", "a1")), preferredFirst = true,
+        )
+        assertEquals(MediaRace.Result.NoneAvailable, result)
+        assertEquals(16000, currentTime)
     }
 
     @Test

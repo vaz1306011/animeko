@@ -35,10 +35,9 @@ import me.him188.ani.utils.logging.warn
 import org.koin.core.Koin
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
-import kotlin.time.TimeSource
 
 /**
- * 播放时提前为下一集选源, 并下载开头的一段视频, 使切换到下一集时立即开始播放.
+ * 当前剧集即将结束时, 提前为下一集选源并下载开头的一段视频, 使自动连播时立即开始播放.
  *
  * 选源规则与切换剧集时相同, 见 [FastestMediaAutoSelectUseCase]. 更换数据源后会重新准备.
  *
@@ -77,16 +76,12 @@ internal class TvNextEpisodePreloader(
     private suspend fun preloadWhilePlaying(episodeId: Int, session: MediaFetchSession) {
         // 先让当前剧集缓冲
         delay(START_DELAY)
-        val start = TimeSource.Monotonic.markNow()
-        preload(episodeId, session)
-
         val player = playState.playerSession.player
         combine(
             player.mediaProperties.mapNotNull { it?.durationMillis?.takeIf { duration -> duration > 0 } },
             player.currentPositionMillis,
-        ) { duration, position -> duration - position <= REFRESH_BEFORE_END.inWholeMilliseconds }.first { it }
-        // 视频地址可能有时效, 即将自动连播时换成新的
-        if (start.elapsedNow() >= REFRESH_AGE) preload(episodeId, session)
+        ) { duration, position -> duration - position <= BEFORE_END.inWholeMilliseconds }.first { it }
+        preload(episodeId, session)
     }
 
     /** @param session 同一番剧的各集共用查询会话, 因此不需要重新查询 */
@@ -108,7 +103,8 @@ internal class TvNextEpisodePreloader(
     private companion object {
         private val logger = logger<TvNextEpisodePreloader>()
         private val START_DELAY = 20.seconds
-        private val REFRESH_BEFORE_END = 2.minutes
-        private val REFRESH_AGE = 10.minutes
+
+        /** 早于通常的片尾, 使跳过片尾时也已经准备好 */
+        private val BEFORE_END = 3.minutes
     }
 }

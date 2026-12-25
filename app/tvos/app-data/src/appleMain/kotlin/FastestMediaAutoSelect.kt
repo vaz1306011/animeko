@@ -13,8 +13,11 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -24,7 +27,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.joinAll
@@ -99,7 +101,7 @@ class ManualSourceStore(
  * tvOS 的自动选源规则, 按顺序:
  *
  * 1. 用户为番剧手动选择过的数据源, 见 [ManualSourceStore].
- * 2. 同一轮播放中, 上一次播放的数据源. 打开播放界面时开始新的一轮, 见 [startRound].
+ * 2. 同一轮播放中, 上一次播放的数据源. 打开播放界面时开始新的一轮, 见 [startRound] 和 [endRound].
  * 3. 最先可以播放的资源, 不考虑数据源的优先级. 各个数据源一有精确匹配的资源就开始解析, 不等待其他数据源.
  *
  * 都没有结果, 或关闭了快速选源时, 由上游的 [MediaAutoSelector] 代替第 3 步. 选中的资源由 [preparation] 直接交给播放器.
@@ -119,25 +121,45 @@ class FastestMediaAutoSelectUseCase(
         val channel get() = selector.selected.value?.channel ?: earlier
     }
 
-    /** 本轮的上一次选择 */
-    private val previousSelection = MutableStateFlow<Previous?>(null)
-
     private class Preloaded(val playback: PreparedPlayback) {
         val time = TimeSource.Monotonic.markNow()
     }
 
-    private val preloaded = MutableStateFlow<Preloaded?>(null)
+    private class Round {
+        /** 本轮的上一次选择 */
+        var previous: Previous? = null
+        var preloaded: Preloaded? = null
+    }
 
-    /** 开始新的一轮播放, 不再沿用之前播放的数据源. 结束播放时也需要调用, 以释放准备好的资源. */
+    /** 保护 [currentRound], 其中的状态, 以及对 [preparation] 的写入, 使结束一轮后不会再写入它的结果 */
+    private val lock = SynchronizedObject()
+    private var currentRound: Round? = null
+
+    /** 开始新的一轮播放, 不沿用之前播放的数据源. */
     fun startRound() {
-        previousSelection.value = null
-        preloaded.getAndUpdate { null }?.playback?.close()
-        preparation.clear()
+        endRound()
+        synchronized(lock) { currentRound = Round() }
+    }
+
+    /** 结束播放, 并释放准备好的资源. 还在进行的选源和预载之后得到的结果会直接关闭. */
+    fun endRound() {
+        val preloaded = synchronized(lock) {
+            val round = currentRound
+            currentRound = null
+            preparation.clear()
+            round?.preloaded
+        }
+        preloaded?.playback?.close()
     }
 
     override suspend fun invoke(session: MediaFetchSession, mediaSelector: MediaSelector): MediaAutoSelectOutcome {
-        val previous = previousSelection.value?.channel
-        previousSelection.value = Previous(mediaSelector, previous)
+        var previous: SourceChannel? = null
+        val round = synchronized(lock) {
+            currentRound?.also {
+                previous = it.previous?.channel
+                it.previous = Previous(mediaSelector, previous)
+            }
+        } ?: return MediaAutoSelectOutcome.Exhausted(MediaAutoSelectExhaustCause.PREEMPTED)
         if (mediaSelector.selected.value != null) {
             return MediaAutoSelectOutcome.Exhausted(MediaAutoSelectExhaustCause.PRECONDITION_SELECTED)
         }
@@ -148,11 +170,15 @@ class FastestMediaAutoSelectUseCase(
         val unresolvable = MutableStateFlow(emptySet<String>())
         val result = race(session, mediaSelector, settings, manual, previous) { media, episode ->
             try {
-                takePreloaded(media) ?: prepare(media, episode)
+                takePreloaded(round, media) ?: prepare(media, episode)
             } catch (_: PreparedPlayback.UnresolvableException) {
                 unresolvable.update { it + media.mediaId }
                 null
             }
+        }
+        // 必须先于其他挂起操作, 否则取消时没有人关闭结果
+        if (result is MediaRace.Result.Won && !handOff(round, result.playback)) {
+            return MediaAutoSelectOutcome.Exhausted(MediaAutoSelectExhaustCause.PREEMPTED)
         }
         val tiers = getSourceTiers().first()
         return when (result) {
@@ -163,7 +189,6 @@ class FastestMediaAutoSelectUseCase(
                     "Selected: source=${media.mediaSourceId}, media=${media.mediaId}, preferred=$isPreferred, ${start.elapsedNow()}"
                 }
                 val reason = if (isPreferred) MediaAutoSelectReason.PREFERRED_SOURCE else MediaAutoSelectReason.WEB_INSTANT
-                preparation.handOff(result.playback)
                 if (mediaSelector.selectAutomatically(media, expectedSelection = null, SelectTrigger.AUTO_STARTUP) == null) {
                     MediaAutoSelectOutcome.Rejected(media, reason)
                 } else {
@@ -199,13 +224,13 @@ class FastestMediaAutoSelectUseCase(
     /**
      * 按相同的规则为 [mediaSelector] 的剧集选择并准备资源, 但不写入选择. 之后为该剧集选源时直接使用.
      *
-     * 只保留最近一次的结果.
+     * 只保留最近一次的结果. 优先的数据源无法播放时才尝试其他数据源, 以减少请求.
      */
     suspend fun preload(session: MediaFetchSession, mediaSelector: MediaSelector) {
+        val (round, previous) = synchronized(lock) { currentRound?.let { it to it.previous?.channel } } ?: return
         val result = race(
-            session, mediaSelector, getSettings().first(), getManualSource(session), previousSelection.value?.channel,
+            session, mediaSelector, getSettings().first(), getManualSource(session), previous, preferredFirst = true,
         ) { media, episode ->
-            // 不使用之前预载的结果, 因为再次预载是为了更新视频地址
             try {
                 prepare(media, episode)
             } catch (_: PreparedPlayback.UnresolvableException) {
@@ -213,7 +238,12 @@ class FastestMediaAutoSelectUseCase(
             }
         }
         if (result !is MediaRace.Result.Won) return
-        preloaded.getAndUpdate { Preloaded(result.playback) }?.playback?.close()
+        val replaced = synchronized(lock) {
+            if (currentRound === round) round.preloaded.also { round.preloaded = Preloaded(result.playback) }
+            else Preloaded(result.playback)
+        }
+        replaced?.playback?.close()
+        if (replaced?.playback === result.playback) return
         logger.info { "Preloading: source=${result.playback.media.mediaSourceId}, media=${result.playback.media.mediaId}" }
         result.playback.preload()
     }
@@ -227,6 +257,7 @@ class FastestMediaAutoSelectUseCase(
         settings: MediaSelectorSettings,
         manual: SourceChannel?,
         previous: SourceChannel?,
+        preferredFirst: Boolean = false,
         prepare: suspend (Media, EpisodeInfo) -> PreparedPlayback?,
     ): MediaRace.Result<PreparedPlayback> {
         if (manual != null && settings.autoEnableLastSelected) {
@@ -242,6 +273,7 @@ class FastestMediaAutoSelectUseCase(
             ).distinctBy { it.channel.mediaSourceId },
             includeOthers = settings.fastSelectWebKind,
             timeout = FUZZY_MATCH_AFTER,
+            preferredFirst = preferredFirst,
             prepare = prepare,
         ).run(mediaSelector.autoSelectSnapshots(sourceSnapshots(session)), mediaSelector.selected)
     }
@@ -251,9 +283,20 @@ class FastestMediaAutoSelectUseCase(
         return preparation.prepare(media, episode.toEpisodeMetadata(), startPosition)
     }
 
-    private fun takePreloaded(media: Media): PreparedPlayback? {
-        val current = preloaded.value?.takeIf { it.playback.media.mediaId == media.mediaId } ?: return null
-        if (!preloaded.compareAndSet(current, null)) return null
+    /** @return 这一轮已经结束时为 `false`, 此时已经关闭 [playback] */
+    private fun handOff(round: Round, playback: PreparedPlayback): Boolean {
+        val isCurrent = synchronized(lock) {
+            (currentRound === round).also { if (it) preparation.handOff(playback) }
+        }
+        if (!isCurrent) playback.close()
+        return isCurrent
+    }
+
+    private fun takePreloaded(round: Round, media: Media): PreparedPlayback? {
+        val current = synchronized(lock) {
+            round.preloaded?.takeIf { currentRound === round && it.playback.media.mediaId == media.mediaId }
+                ?.also { round.preloaded = null }
+        } ?: return null
         if (current.time.elapsedNow() < PRELOAD_EXPIRY) return current.playback
         current.playback.close()
         return null
@@ -295,13 +338,15 @@ class FastestMediaAutoSelectUseCase(
  *
  * @param preferred 依次等待的数据源. 其中没有精确匹配的资源时, 也使用模糊匹配的
  * @param includeOthers 是否也尝试其他数据源, 只使用其中精确匹配的资源
- * @param timeout 从开始起, 等待其他数据源的时间
+ * @param timeout 从开始尝试其他数据源起, 等待它们的时间
+ * @param preferredFirst 是否依次尝试 [preferred], 都没有结果后才开始尝试其他数据源. 为 `false` 时同时开始
  * @param prepare 准备播放资源, 无法播放时返回 `null`. 没有被选中的结果会关闭
  */
 internal class MediaRace<T : AutoCloseable>(
     private val preferred: List<PreferredChannel>,
     private val includeOthers: Boolean,
     private val timeout: Duration,
+    private val preferredFirst: Boolean = false,
     private val prepare: suspend (Media, EpisodeInfo) -> T?,
 ) {
     sealed interface Result<out T> {
@@ -339,27 +384,37 @@ internal class MediaRace<T : AutoCloseable>(
             result.complete(Result.Preempted)
         }
         launch {
-            val deadline = launch { delay(timeout) }
+            val start = if (preferredFirst) CoroutineStart.LAZY else CoroutineStart.DEFAULT
+            val deadline = launch(start = start) { delay(timeout) }
             // 查询会话中的数据源是固定的
             val sourceIds = latest.filterNotNull().first().sources
                 .filter { it.kind == MediaSourceKind.WEB }.map { it.mediaSourceId }
             val attempts = sourceIds.associateWith { CompletableDeferred<Result.Won<T>?>() }
                 .filterKeys { id -> includeOthers || preferred.any { it.channel.mediaSourceId == id } }
             val fastest = CompletableDeferred<Result.Won<T>?>()
-            launch {
-                attempts.map { (sourceId, attempt) ->
-                    launch {
-                        val won = trySource(sourceId, latest.filterNotNull(), onPrepared)
-                        attempt.complete(won)
-                        if (won != null) fastest.complete(won)
-                    }
-                }.joinAll()
-                fastest.complete(null)
+            val jobs = attempts.mapValues { (sourceId, attempt) ->
+                launch(start = start) {
+                    val won = trySource(sourceId, latest.filterNotNull(), onPrepared)
+                    attempt.complete(won)
+                    if (won != null) fastest.complete(won)
+                }
             }
 
-            val won = preferred.firstNotNullOfOrNull { source ->
-                attempts[source.channel.mediaSourceId]?.let { withTimeoutOrNull(source.wait) { it.await() } }
-            } ?: select<Result.Won<T>?> {
+            val preferredResult = preferred.firstNotNullOfOrNull { source ->
+                val sourceId = source.channel.mediaSourceId
+                jobs[sourceId]?.start()
+                attempts[sourceId]?.let { withTimeoutOrNull(source.wait) { it.await() } }
+            }
+            if (preferredResult != null) {
+                result.complete(preferredResult)
+                return@launch
+            }
+            jobs.values.forEach { it.start() }
+            launch {
+                jobs.values.joinAll()
+                fastest.complete(null)
+            }
+            val won = select<Result.Won<T>?> {
                 // 同时完成时使用前者
                 fastest.onAwait { it }
                 deadline.onJoin { null }
