@@ -50,6 +50,7 @@ import me.him188.ani.app.data.repository.subject.FollowedSubjectsRepository
 import me.him188.ani.app.data.repository.subject.SubjectCollectionRepository
 import me.him188.ani.app.data.repository.subject.SubjectSearchRepository
 import me.him188.ani.app.data.repository.user.SettingsRepository
+import me.him188.ani.app.domain.episode.EpisodeCompletionContext.isKnownCompleted
 import me.him188.ani.app.domain.episode.EpisodeCompletionContext.isKnownOnAir
 import me.him188.ani.app.domain.episode.findNeighborEpisode
 import me.him188.ani.app.domain.search.SubjectSearchQuery
@@ -63,6 +64,7 @@ import me.him188.ani.datasources.api.topic.isDoneOrDropped
 import me.him188.ani.utils.coroutines.childScope
 import me.him188.ani.utils.logging.logger
 import me.him188.ani.utils.logging.warn
+import kotlin.math.min
 
 class TvSubject(
     val id: Int,
@@ -201,6 +203,7 @@ class TvEpisode(
     val name: String,
     /** 剧照, 没有时为 `null` */
     val imageUrl: String?,
+    /** 标记为看过或抛弃 */
     val isWatched: Boolean,
     /** 还没有播出 */
     val isUpcoming: Boolean,
@@ -419,7 +422,7 @@ private fun SubjectCollectionInfo.toTvSubjectDetails(
                 sort = episode.episodeInfo.sort.toString(),
                 name = episode.episodeInfo.displayName,
                 imageUrl = episode.episodeInfo.imageMedium,
-                isWatched = episode.collectionType == UnifiedCollectionType.DONE,
+                isWatched = episode.collectionType.isDoneOrDropped(),
                 isUpcoming = episode.episodeInfo.isKnownOnAir(recurrence),
                 progress = progress,
                 isInProgress = history != null && progress > 0f && !isFinished(history),
@@ -438,16 +441,18 @@ private fun SubjectCollectionInfo.canPlay(episodeId: Int): Boolean = episodes.an
     it.episodeId == episodeId && !it.episodeInfo.isKnownOnAir(recurrence)
 }
 
-/** 播放到结尾, 或者已标记看过并且播放到 90%. */
+/** 播放到结尾, 或者已标记看过并且播放到 `MarkAsWatchedExtension` 自动标记看过的位置. */
 private fun SubjectCollectionInfo.isFinished(history: EpisodeHistory): Boolean {
-    val isWatched = episodes.any {
-        it.episodeId == history.episodeId && it.collectionType == UnifiedCollectionType.DONE
-    }
-    return history.isFinished || (isWatched && (history.playProgress ?: 0f) >= 0.9f)
+    if (history.isFinished) return true
+    val duration = history.durationMillis ?: return false
+    val isWatched = episodes.any { it.episodeId == history.episodeId && it.collectionType.isDoneOrDropped() }
+    return isWatched && history.positionMillis >= min((duration * 0.9f).toLong(), duration - 100_000)
 }
 
 /**
- * 最近播放的一集没有看完时继续看它, 看完了则看下一集. 没有播放记录或下一集还不能播放时为 `null`.
+ * 最近播放的一集没有看完时继续看它, 看完了则看下一集. 没有播放记录或下一集还没有播出时为 `null`.
+ *
+ * 与自动连播相同, 不知道播出时间的下一集视为还没有播出, 除非播放过.
  *
  * 下一集已标记看过但没有播放记录时也为 `null`: 它是在其他地方看的, 播放记录不能代表观看进度.
  */
@@ -455,8 +460,9 @@ private fun SubjectCollectionInfo.findResumeEpisodeId(histories: Map<Int, Episod
     val latest = histories.values.maxByOrNull { it.updatedAtMillis } ?: return null
     if (!isFinished(latest)) return latest.episodeId
     val next = episodes.findNeighborEpisode(latest.episodeId, offset = 1) ?: return null
-    val isWatchedElsewhere = next.collectionType.isDoneOrDropped() && next.episodeId !in histories
-    return next.episodeId.takeIf { !isWatchedElsewhere && canPlay(it) }
+    if (next.episodeId in histories) return next.episodeId
+    val isWatchedElsewhere = next.collectionType.isDoneOrDropped()
+    return next.episodeId.takeIf { !isWatchedElsewhere && next.episodeInfo.isKnownCompleted(recurrence) }
 }
 
 /** 根据收藏进度决定要播放的剧集. */
