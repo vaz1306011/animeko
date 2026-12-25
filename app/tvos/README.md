@@ -94,6 +94,8 @@ xcrun simctl spawn booted log stream --predicate 'subsystem == "org.openani.anim
 
 ## 进度条预览
 
+播放 MP4 时，`CachedVideoPlaybackPreparer` 通过本机服务提供视频，由 `ParallelRangeCache` 用 4 个连接下载：先下载播放所需的索引，再下载播放位置之后的内容，并在内存中保留最多 96 MB。数据源的服务器通常限制每个连接的速度，因此这样可以加快首次加载和跳转。HLS、其他格式和不支持 Range 的服务器由播放器直接播放。
+
 拖动进度条时，由系统播放界面在上方显示目标位置的画面。系统只为 MP4 和带有 I-frame 播放列表的 HLS 显示预览，因此 `IFrameHlsPlaybackPreparer` 会为点播 HLS 生成 I-frame 播放列表，并通过本机服务提供给播放器。它把每个分片的第一个关键帧作为预览，精度为分片的长度，通常是几秒。直播没有预览。
 
 ## 跳过片头和片尾

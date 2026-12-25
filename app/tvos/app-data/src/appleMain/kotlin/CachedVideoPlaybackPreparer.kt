@@ -1,0 +1,125 @@
+/*
+ * Copyright (C) 2024-2026 OpenAni and contributors.
+ *
+ * 此源代码的使用受 GNU AFFERO GENERAL PUBLIC LICENSE version 3 许可证的约束, 可以在以下链接找到该许可证.
+ * Use of this source code is governed by the GNU AGPLv3 license, which can be found at the following link.
+ *
+ * https://github.com/open-ani/ani/blob/main/LICENSE
+ */
+
+package me.him188.ani.app.domain.media.hls
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.withTimeout
+import me.him188.ani.app.domain.foundation.HttpClientProvider
+import me.him188.ani.utils.logging.info
+import me.him188.ani.utils.logging.logger
+import me.him188.ani.utils.logging.warn
+import org.openani.mediamp.source.UriMediaData
+import kotlin.time.Duration.Companion.seconds
+
+/**
+ * 通过本机服务播放 MP4, 由 [ParallelRangeCache] 同时用多个连接下载并缓存, 以加快首次加载和跳转.
+ *
+ * 数据源的服务器通常限制每个连接的速度, 只比视频的码率略高, 而播放器只用一个连接下载.
+ *
+ * 其他格式, 本地文件和不支持 Range 的服务器使用 [delegate] 的结果.
+ */
+class CachedVideoPlaybackPreparer(
+    private val delegate: HlsPlaybackPreparer,
+    private val httpClientProvider: HttpClientProvider,
+) : HlsPlaybackPreparer {
+    override suspend fun prepare(
+        data: UriMediaData,
+        options: HlsPlaybackOptions,
+        startPositionHintMillis: Long?,
+    ): HlsPlaybackPreparerResult {
+        val prepared = delegate.prepare(data, options, startPositionHintMillis)
+        val uri = prepared.data.uri
+        if (prepared.session != null || !uri.startsWith("http", ignoreCase = true) ||
+            uri.contains(".m3u8", ignoreCase = true)
+        ) return prepared
+
+        val cache = ParallelRangeCache(httpClientProvider, uri, prepared.data.headers)
+        var server: HlsProxyServer? = null
+        val size: Long?
+        try {
+            size = withTimeout(TIMEOUT) { cache.open() }
+            if (size == null) {
+                cache.close()
+                return prepared
+            }
+            server = PlatformHlsProxyServerFactory.create()
+            server.start { request, sink -> serve(cache, size, request, sink) }
+        } catch (e: Exception) {
+            server?.close()
+            cache.close()
+            // 超时也是 CancellationException, 但此时可以直接播放
+            if (e is CancellationException && e !is TimeoutCancellationException) throw e
+            logger.warn(e) { "Failed to cache video, playing directly" }
+            return prepared
+        }
+        logger.info { "Caching video, size=$size" }
+        return HlsPlaybackPreparerResult(
+            data = UriMediaData(
+                "http://127.0.0.1:${server.port}/video.mp4",
+                prepared.data.headers, prepared.data.extraFiles, prepared.data.options,
+            ),
+            session = object : HlsPlaybackProxySession {
+                override fun close() {
+                    server.close()
+                    cache.close()
+                }
+            },
+        )
+    }
+
+    private suspend fun serve(
+        cache: ParallelRangeCache,
+        size: Long,
+        request: HlsProxyRequest,
+        sink: HlsProxyResponseSink,
+    ) {
+        val rangeHeader = request.headers["range"]
+        val range = if (rangeHeader == null) 0..<size else parseRange(rangeHeader, size)
+        if (range == null) {
+            sink.write(
+                "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    .encodeToByteArray(),
+            )
+            return
+        }
+        val header = listOfNotNull(
+            if (rangeHeader == null) "HTTP/1.1 200 OK" else "HTTP/1.1 206 Partial Content",
+            if (rangeHeader == null) null else "Content-Range: bytes ${range.first}-${range.last}/$size",
+            "Content-Type: video/mp4",
+            "Content-Length: ${range.last - range.first + 1}",
+            "Accept-Ranges: bytes",
+            "Cache-Control: no-store",
+            "Connection: close",
+        ).joinToString("\r\n", postfix = "\r\n\r\n")
+        sink.write(header.encodeToByteArray())
+        cache.read(range) { bytes, offset, length -> sink.write(bytes, offset, length) }
+    }
+
+    private companion object {
+        private val logger = logger<CachedVideoPlaybackPreparer>()
+        private val TIMEOUT = 8.seconds
+    }
+}
+
+/** 解析 `bytes=1-2`, `bytes=1-` 或 `bytes=-2`. 无效或超出 [size] 时返回 `null`. */
+internal fun parseRange(header: String, size: Long): LongRange? {
+    val match = rangeRegex.matchEntire(header.trim()) ?: return null
+    val start = match.groupValues[1].toLongOrNull()
+    val end = match.groupValues[2].toLongOrNull()
+    val range = when {
+        start != null -> start..minOf(end ?: Long.MAX_VALUE, size - 1)
+        end != null -> maxOf(size - end, 0)..<size
+        else -> return null
+    }
+    return range.takeUnless { it.isEmpty() }
+}
+
+private val rangeRegex = Regex("""bytes=(\d*)-(\d*)""")

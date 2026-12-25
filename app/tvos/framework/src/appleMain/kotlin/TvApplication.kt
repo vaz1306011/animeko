@@ -27,6 +27,7 @@ import me.him188.ani.app.domain.featureflag.FeatureFlag
 import me.him188.ani.app.domain.featureflag.FeatureFlagManager
 import me.him188.ani.app.domain.media.cache.storage.MediaSaveDirProvider
 import me.him188.ani.app.domain.media.fetch.MediaSourceManager
+import me.him188.ani.app.domain.media.hls.CachedVideoPlaybackPreparer
 import me.him188.ani.app.domain.media.hls.HlsPlaybackPreparer
 import me.him188.ani.app.domain.media.hls.IFrameHlsPlaybackPreparer
 import me.him188.ani.app.domain.media.hls.PlatformHlsPlaybackPreparer
@@ -126,10 +127,12 @@ private fun getTvosModules(context: IosContext, scope: CoroutineScope) = module 
     single<PermissionManager> { GrantedPermissionManager }
     single<CaptchaBrowserFactory> { UnsupportedCaptchaBrowserFactory }
     single<ImageCaptchaRecognizer> { UnsupportedImageCaptchaRecognizer }
-    single<HlsPlaybackPreparer> { IFrameHlsPlaybackPreparer(PlatformHlsPlaybackPreparer(get()), get()) }
+    single<HlsPlaybackPreparer> {
+        CachedVideoPlaybackPreparer(IFrameHlsPlaybackPreparer(PlatformHlsPlaybackPreparer(get()), get()), get())
+    }
     single<GetVideoScaffoldConfigUseCase> {
         val settings = get<SettingsRepository>()
-        // 上游的 PlayerSession 只在 autoSkipOpEd 或过滤广告时使用 HlsPlaybackPreparer, 而进度条预览总是需要它.
+        // 上游的 PlayerSession 只在 autoSkipOpEd 或过滤广告时使用 HlsPlaybackPreparer, 而进度条预览和视频缓存总是需要它.
         // 是否提示跳过由 TvOpEdSkipper 直接读取设置决定, 不受影响.
         GetVideoScaffoldConfigUseCase { settings.videoScaffoldConfig.flow.map { it.copy(autoSkipOpEd = true) } }
     }
