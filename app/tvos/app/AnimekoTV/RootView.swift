@@ -85,7 +85,10 @@ struct RootView: View {
             if let link = SubjectLink(url: url) { open(link) }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { application.syncPlayHistory() }
+            guard phase == .active else { return }
+            application.syncPlayHistory()
+            // 页面没有重新出现, 但日期可能已经变化
+            if tab == .schedule { schedule.load() }
         }
     }
 
