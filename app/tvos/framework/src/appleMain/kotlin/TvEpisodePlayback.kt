@@ -12,7 +12,6 @@ package me.him188.ani.tvos
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
@@ -20,7 +19,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
@@ -41,7 +39,6 @@ import me.him188.ani.app.domain.episode.SubjectEpisodeInfoBundle
 import me.him188.ani.app.domain.episode.findNeighborEpisode
 import me.him188.ani.app.domain.foundation.LoadError
 import me.him188.ani.app.domain.media.fetch.MediaSourceFetchState
-import me.him188.ani.app.domain.media.fetch.MediaSourceManager
 import me.him188.ani.app.domain.media.resolver.MediaResolver
 import me.him188.ani.app.domain.media.selector.FastestMediaAutoSelectUseCase
 import me.him188.ani.app.domain.media.selector.ManualSourceStore
@@ -56,14 +53,11 @@ import me.him188.ani.app.domain.player.extension.SaveMediaPreferenceExtension
 import me.him188.ani.app.domain.player.extension.SwitchMediaOnPlayerErrorExtension
 import me.him188.ani.app.domain.player.extension.SwitchNextEpisodeExtension
 import me.him188.ani.datasources.api.Media
-import me.him188.ani.datasources.api.source.MediaSourceKind
 import me.him188.ani.utils.coroutines.childScope
 import me.him188.ani.utils.logging.logger
 import me.him188.ani.utils.logging.warn
 import org.openani.mediamp.MediaStatus
 import platform.AVFoundation.defaultRate
-import kotlin.time.Duration
-import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
 enum class TvVideoState {
@@ -212,14 +206,8 @@ class TvEpisodePlayback(
      * 首次启动 App 时数据源订阅还没有下载完, 而查询会话只使用创建时已有的数据源, 因此需要先等待.
      * 超时后仍然继续, 由界面显示没有资源.
      */
-    @OptIn(FlowPreview::class)
     private suspend fun awaitMediaSources() {
-        withTimeoutOrNull(15.seconds) {
-            koin.get<MediaSourceManager>().allInstances
-                .map { instances -> instances.any { it.source.kind == MediaSourceKind.WEB } }
-                .debounce { hasSources -> if (hasSources) 500.milliseconds else Duration.ZERO }
-                .first { it }
-        }
+        withTimeoutOrNull(15.seconds) { application.isMediaSourcesReady.first { it } }
     }
 
     fun switchEpisode(episodeId: Int) {
