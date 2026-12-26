@@ -41,6 +41,8 @@ import me.him188.ani.utils.io.SystemPath
 import me.him188.ani.utils.io.createDirectories
 import me.him188.ani.utils.io.deleteRecursively
 import me.him188.ani.utils.io.exists
+import me.him188.ani.utils.io.moveTo
+import me.him188.ani.utils.io.name
 import me.him188.ani.utils.io.readText
 import me.him188.ani.utils.io.resolve
 import me.him188.ani.utils.io.writeText
@@ -91,7 +93,7 @@ internal class TvAccountStorage(
         }
         set(value) {
             require(isValidId(value)) { "Invalid account id: $value" }
-            currentAccountFile.writeText(value)
+            currentAccountFile.replaceText(value)
         }
 
     /** 已添加的账号, 按添加顺序. 总是包含当前账号. */
@@ -161,7 +163,14 @@ internal class TvAccountStorage(
                 }
             }
         }
-        accountsFile.writeText(json.toString())
+        accountsFile.replaceText(json.toString())
+    }
+
+    /** 替换整个文件, 中断时保留原来的内容. */
+    private fun SystemPath.replaceText(text: String) {
+        val temporary = dataDir.resolve("$name.tmp")
+        temporary.writeText(text)
+        temporary.moveTo(this)
     }
 
     /** 创建账号的上下文. 数据库会保存到此上下文的 `dataDir`. */
