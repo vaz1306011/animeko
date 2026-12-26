@@ -83,7 +83,7 @@ class ManualSourceStore(
         }
     }
 
-    /** 上游只在选择的资源变化时保存, 因此选择正在播放的资源时需要调用此方法. */
+    /** 保存用户手动选择的 [media]. */
     suspend fun set(subjectId: Int, media: Media) {
         val preference = repository.mediaPreferenceFlow(subjectId).first()
         repository.setMediaPreference(
@@ -119,38 +119,45 @@ class FastestMediaAutoSelectUseCase(
      * @param selector 从中得到最后播放的资源, 包括手动选择和出错后更换的
      * @param earlier [selector] 没有选择任何资源时使用
      */
-    private class Previous(val selector: MediaSelector, val earlier: SourceChannel?) {
+    internal class Previous(val selector: MediaSelector, val earlier: SourceChannel?) {
         val channel get() = selector.selected.value?.channel ?: earlier
     }
 
-    private class Preloaded(val playback: PreparedPlayback) {
+    internal class Preloaded(val playback: PreparedPlayback) {
         val time = TimeSource.Monotonic.markNow()
     }
 
-    private class Round {
+    /** 一轮播放, 由 [startRound] 创建 */
+    class Round internal constructor() {
         /** 本轮的上一次选择 */
-        var previous: Previous? = null
-        var preloaded: Preloaded? = null
+        internal var previous: Previous? = null
+        internal var preloaded: Preloaded? = null
     }
 
     /** 保护 [currentRound], 其中的状态, 以及对 [preparation] 的写入, 使结束一轮后不会再写入它的结果 */
     private val lock = SynchronizedObject()
     private var currentRound: Round? = null
 
-    /** 开始新的一轮播放, 不沿用之前播放的数据源. */
-    fun startRound() {
-        endRound()
-        synchronized(lock) { currentRound = Round() }
+    /** 结束之前的一轮并开始新的一轮播放, 不沿用之前播放的数据源. 播放结束时必须 [endRound]. */
+    fun startRound(): Round = Round().also { replaceRound(it) }
+
+    /**
+     * 结束播放, 并释放准备好的资源. 还在进行的选源和预载之后得到的结果会直接关闭.
+     *
+     * 新的播放界面可能在旧的关闭之前打开, 因此 [round] 已经被新的一轮代替时不做任何事.
+     */
+    fun endRound(round: Round) {
+        replaceRound(null) { it === round }
     }
 
-    /** 结束播放, 并释放准备好的资源. 还在进行的选源和预载之后得到的结果会直接关闭. */
-    fun endRound() {
+    private inline fun replaceRound(new: Round?, condition: (current: Round?) -> Boolean = { true }) {
         val preloaded = synchronized(lock) {
-            val round = currentRound
-            currentRound = null
+            val current = currentRound
+            if (!condition(current)) return
+            currentRound = new
             _finishedSelector.value = null
             preparation.clear()
-            round?.preloaded
+            current?.preloaded
         }
         preloaded?.playback?.close()
     }

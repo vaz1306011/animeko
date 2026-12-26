@@ -28,6 +28,7 @@ struct RootView: View {
     @State private var account: AccountModel
     @State private var history: PlaybackHistoryModel
     @State private var path = NavigationPath()
+    @State private var isLoginPresented = false
     @State private var topShelf: TopShelfPublisher
     @Environment(\.scenePhase) private var scenePhase
 
@@ -58,7 +59,10 @@ struct RootView: View {
                 CollectionView(model: collection, isLoggedIn: account.user != nil)
                     .tabItem { Label("追番", systemImage: "star") }
                     .tag(AppTab.collection)
-                AccountView(application: application, app: app, model: account, history: history) { path.append($0) }
+                AccountView(
+                    application: application, app: app, model: account, history: history,
+                    isLoginPresented: $isLoginPresented
+                ) { path.append($0) }
                     .tabItem { Label("我的", systemImage: "person.crop.circle") }
                     .tag(AppTab.account)
             }
@@ -106,6 +110,13 @@ struct RootView: View {
     }
 
     private func open(_ link: SubjectLink) {
+        // 分页中的全屏界面不会随 path 关闭, 会挡住新的页面. 不使用动画, 使新的页面可以立即打开播放界面
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            history.playing = nil
+            isLoginPresented = false
+        }
         path = NavigationPath([
             SubjectRoute(id: link.subjectID, name: "", imageURL: "", playEpisodeID: link.episodeID, linkID: UUID())
         ])

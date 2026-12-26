@@ -9,10 +9,17 @@
 
 package me.him188.ani.tvos
 
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -30,6 +37,7 @@ import me.him188.ani.app.domain.media.cache.storage.MediaSaveDirProvider
 import me.him188.ani.app.domain.media.fetch.MediaSourceManager
 import me.him188.ani.app.domain.media.hls.CachedVideoPlaybackPreparer
 import me.him188.ani.app.domain.media.hls.HlsPlaybackPreparer
+import me.him188.ani.app.domain.media.hls.HttpsPlaybackPreparer
 import me.him188.ani.app.domain.media.hls.IFrameHlsPlaybackPreparer
 import me.him188.ani.app.domain.media.hls.PlatformHlsPlaybackPreparer
 import me.him188.ani.app.domain.media.resolver.ApiVideoMediaResolver
@@ -74,6 +82,18 @@ class TvApplication internal constructor(
     internal val storage: TvAccountStorage,
 ) {
     val accounts: List<TvSavedAccount> get() = storage.accounts
+
+    /** 是否已经有在线数据源, 并且最近没有变化. 更新订阅时会连续变化多次. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    internal val isMediaSourcesReady: StateFlow<Boolean> = koin.get<MediaSourceManager>().allInstances
+        .transformLatest { instances ->
+            emit(false)
+            if (instances.any { it.source.kind == MediaSourceKind.WEB }) {
+                delay(500.milliseconds)
+                emit(true)
+            }
+        }
+        .stateIn(scope, SharingStarted.Eagerly, false)
 
     /** 从服务器取得其他设备的观看进度, 并上传本机的. App 回到前台时调用. 没有登录时不做任何事. */
     fun syncPlayHistory() = koin.get<PlaybackHistorySyncer>().requestSync()
@@ -171,8 +191,10 @@ private fun getTvosModules(context: IosContext, scope: CoroutineScope) = module 
                     PageSourceMediaResolver(get<MediaSourceManager>().webVideoMatcherLoader, get()),
                 ),
             ),
-            preparerDelegate = CachedVideoPlaybackPreparer(
-                IFrameHlsPlaybackPreparer(PlatformHlsPlaybackPreparer(get()), get()), get(),
+            preparerDelegate = HttpsPlaybackPreparer(
+                CachedVideoPlaybackPreparer(
+                    IFrameHlsPlaybackPreparer(PlatformHlsPlaybackPreparer(get()), get()), get(),
+                ),
             ),
             httpClientProvider = get(),
             getConfig = get(),

@@ -49,7 +49,14 @@ kotlin {
             api(libs.jsonpathkt.kotlinx)
         }
     }
-    sourceSets.appleMain.dependencies {
-        api(libs.ktor.client.darwin)
+    sourceSets.appleMain {
+        // 由 TvosHttpEngine.kt 代替
+        kotlin.exclude("**/DefaultClient.apple.kt")
+        dependencies {
+            api(libs.ktor.client.darwin)
+        }
+    }
+    sourceSets.commonTest.dependencies {
+        implementation(kotlin("test"))
     }
 }

@@ -56,9 +56,9 @@ struct AccountView: View {
     let app: AppModel
     let model: AccountModel
     let history: PlaybackHistoryModel
+    @Binding var isLoginPresented: Bool
     let openSubject: (SubjectRoute) -> Void
 
-    @State private var isLoginPresented = false
     @FocusState private var focusedEpisode: Int32?
 
     var body: some View {

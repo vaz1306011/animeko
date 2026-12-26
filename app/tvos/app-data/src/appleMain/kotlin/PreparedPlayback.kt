@@ -10,7 +10,6 @@
 
 package me.him188.ani.app.domain.media.resolver
 
-import io.ktor.client.request.header
 import io.ktor.client.request.prepareGet
 import io.ktor.http.ContentType
 import io.ktor.http.contentType
@@ -23,8 +22,8 @@ import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.withTimeoutOrNull
 import me.him188.ani.app.data.models.preference.HlsAdFilteringMode
 import me.him188.ani.app.domain.foundation.HttpClientProvider
-import me.him188.ani.app.domain.foundation.ScopedHttpClientUserAgent
-import me.him188.ani.app.domain.foundation.get
+import me.him188.ani.app.domain.foundation.getForVideo
+import me.him188.ani.app.domain.foundation.videoHeaders
 import me.him188.ani.app.domain.media.hls.HlsPlaybackOptions
 import me.him188.ani.app.domain.media.hls.HlsPlaybackPreparer
 import me.him188.ani.app.domain.media.hls.HlsPlaybackPreparerResult
@@ -182,13 +181,8 @@ class PlaybackPreparation(
     /** 只读取响应头, 不下载内容. */
     private suspend fun isAvailable(data: UriMediaData): Boolean = try {
         withTimeoutOrNull(TIMEOUT) {
-            httpClientProvider.get(ScopedHttpClientUserAgent.BROWSER).use {
-                prepareGet(data.uri) {
-                    data.headers.forEach { (name, value) ->
-                        headers.remove(name)
-                        header(name, value)
-                    }
-                }.execute { response ->
+            httpClientProvider.getForVideo().use {
+                prepareGet(data.uri) { videoHeaders(data.headers) }.execute { response ->
                     // 失效的地址可能返回状态为 200 的错误页面
                     response.status.isSuccess() && response.contentType()?.match(ContentType.Text.Html) != true
                 }

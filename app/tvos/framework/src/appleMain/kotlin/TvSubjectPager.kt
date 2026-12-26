@@ -14,6 +14,7 @@ import androidx.paging.LoadState
 import androidx.paging.PagingData
 import androidx.paging.PagingDataEvent
 import androidx.paging.PagingDataPresenter
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
@@ -24,6 +25,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
 import me.him188.ani.app.domain.foundation.LoadError
 import me.him188.ani.utils.coroutines.childScope
+import me.him188.ani.utils.logging.logger
+import me.him188.ani.utils.logging.warn
 
 /** 加载失败的原因, 供界面选择提示文字. */
 enum class TvLoadError {
@@ -58,7 +61,7 @@ class TvSubjectPage(
  */
 class TvSubjectPager internal constructor(
     application: TvApplication,
-    pages: Flow<PagingData<TvSubject>>,
+    private val pages: Flow<PagingData<TvSubject>>,
     private val onUpdate: (TvSubjectPage) -> Unit,
 ) {
     private val scope: CoroutineScope = application.scope.childScope() + Dispatchers.Main
@@ -69,9 +72,27 @@ class TvSubjectPager internal constructor(
 
     private var items: List<TvSubject> = emptyList()
 
+    /** [pages] 自身的错误, 此时已经停止收集. 分页加载的错误由 [presenter] 提供 */
+    private var pagesError: TvLoadError? = null
+
     init {
-        scope.launch { pages.collectLatest { presenter.collectFrom(it) } }
+        collectPages()
         scope.launch { presenter.loadStateFlow.filterNotNull().collect { notifyUpdate() } }
+    }
+
+    private fun collectPages() {
+        pagesError = null
+        scope.launch {
+            try {
+                pages.collectLatest { presenter.collectFrom(it) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logger.warn(e) { "Failed to load subjects" }
+                pagesError = TvLoadError.from(e)
+                notifyUpdate()
+            }
+        }
     }
 
     /** 列表即将滚动到末尾时调用 */
@@ -79,15 +100,21 @@ class TvSubjectPager internal constructor(
         if (presenter.size > 0) presenter[presenter.size - 1]
     }
 
-    fun retry() = presenter.retry()
+    fun retry() = if (pagesError != null) restart() else presenter.retry()
 
-    fun refresh() = presenter.refresh()
+    fun refresh() = if (pagesError != null) restart() else presenter.refresh()
+
+    private fun restart() {
+        collectPages()
+        notifyUpdate()
+    }
 
     fun close() = scope.cancel()
 
     private fun notifyUpdate() {
         val states = presenter.loadStateFlow.value
-        val isRefreshing = states?.isRefreshing() == true
+        val error = pagesError
+        val isRefreshing = error == null && states?.isRefreshing() == true
         // 服务器翻页时排序可能变化, 同一条目会出现两次
         val loadedItems = presenter.snapshot().items.distinctBy { it.id }
         // 收藏刷新时会先清空数据库再写入, 期间保留之前的条目, 避免界面失去焦点
@@ -95,9 +122,9 @@ class TvSubjectPager internal constructor(
         onUpdate(
             TvSubjectPage(
                 items = items,
-                isLoading = states == null || isRefreshing || states.append is LoadState.Loading,
+                isLoading = error == null && (states == null || isRefreshing || states.append is LoadState.Loading),
                 isRefreshing = isRefreshing,
-                error = states?.firstError()?.let(TvLoadError::from),
+                error = error ?: states?.firstError()?.let(TvLoadError::from),
             ),
         )
     }
@@ -107,4 +134,8 @@ class TvSubjectPager internal constructor(
 
     private fun CombinedLoadStates.firstError(): Throwable? =
         (refresh as? LoadState.Error)?.error ?: (append as? LoadState.Error)?.error
+
+    private companion object {
+        private val logger = logger<TvSubjectPager>()
+    }
 }

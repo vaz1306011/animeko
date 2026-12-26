@@ -9,11 +9,14 @@
 
 package me.him188.ani.app.domain.media.resolver
 
+import io.ktor.client.plugins.contentnegotiation.exclude
+import io.ktor.client.request.accept
 import io.ktor.client.request.get
-import io.ktor.client.request.header
+import io.ktor.client.request.prepareGet
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.client.statement.request
+import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.URLDecodeException
 import io.ktor.http.decodeURLPart
@@ -21,11 +24,15 @@ import io.ktor.http.isSuccess
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import me.him188.ani.app.domain.foundation.HttpClientProvider
-import me.him188.ani.app.domain.foundation.ScopedHttpClientUserAgent
-import me.him188.ani.app.domain.foundation.get
+import me.him188.ani.app.domain.foundation.getForVideo
+import me.him188.ani.app.domain.foundation.videoHeaders
 import me.him188.ani.datasources.api.Media
 import me.him188.ani.datasources.api.matcher.MediaSourceWebVideoMatcherLoader
 import me.him188.ani.datasources.api.matcher.WebVideo
@@ -43,7 +50,7 @@ import kotlin.time.Duration.Companion.seconds
 /**
  * 不使用浏览器解析网页视频: 下载播放页, 把其中出现的链接交给数据源的 [WebVideoMatcher].
  *
- * 只有把视频地址直接写在页面里的站点可以解析. 由脚本计算地址的站点会以
+ * 只有把视频地址直接写在页面里的站点, 以及 [SitePlayer] 支持的站点可以解析. 由脚本计算地址的站点会以
  * [ResolutionFailures.NO_MATCHING_RESOURCE] 失败, 之后由自动换源选择其他资源.
  */
 class PageSourceMediaResolver(
@@ -98,19 +105,14 @@ class PageSourceMediaResolver(
         private suspend fun visit(pageUrl: String, referer: String?): WebVideo? {
             if (visitedPages.size >= MAX_PAGES || !visitedPages.add(pageUrl)) return null
 
-            val (finalUrl, html) = httpClientProvider.get(ScopedHttpClientUserAgent.BROWSER).use {
-                val response: HttpResponse = get(pageUrl) {
-                    config.userAgent?.let { userAgent ->
-                        headers.remove(HttpHeaders.UserAgent)
-                        header(HttpHeaders.UserAgent, userAgent)
-                    }
-                    referer?.let { header(HttpHeaders.Referrer, it) }
-                    val cookies = config.cookies.map { it.substringBefore(';').trim() }.filter { it.isNotEmpty() }
-                    if (cookies.isNotEmpty()) header(HttpHeaders.Cookie, cookies.joinToString("; "))
-                }
-                if (!response.status.isSuccess()) return null
+            val (finalUrl, html) = request(pageUrl, referer) { response ->
                 response.request.url.toString() to response.bodyAsText()
-            }
+            } ?: return null
+
+            SitePlayer.videoUrls(html) { url ->
+                val absoluteUrl = UrlHelpers.computeAbsoluteUrlOrNull(finalUrl, url) ?: return@videoUrls null
+                request(absoluteUrl, finalUrl) { it.bodyAsText() }
+            }?.let { return findAvailable(it) }
 
             val nestedPages = mutableListOf<String>()
             for (candidate in extractCandidateUrls(html)) {
@@ -121,7 +123,59 @@ class PageSourceMediaResolver(
                     else -> {}
                 }
             }
-            return nestedPages.firstNotNullOfOrNull { visit(it, referer = finalUrl) }
+            // 部分页面无法加载时, 其他页面仍可能有视频
+            var failure: Exception? = null
+            for (page in nestedPages) {
+                try {
+                    visit(page, referer = finalUrl)?.let { return it }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (failure == null) failure = e
+                }
+            }
+            failure?.let { throw it }
+            return null
+        }
+
+        /** 线路经常失效, 因此返回第一个服务器可以提供的视频. */
+        private suspend fun findAvailable(urls: Flow<String>): WebVideo? =
+            urls.mapNotNull { (match(it) as? WebVideoMatcher.MatchResult.Matched)?.video }.firstOrNull { video ->
+                try {
+                    withTimeoutOrNull(CHECK_TIMEOUT) {
+                        httpClientProvider.getForVideo().use {
+                            prepareGet(video.m3u8Url) { videoHeaders(video.headers) }.execute { it.status.isSuccess() }
+                        }
+                    } == true
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    logger.info { "Skipping unavailable video ${video.m3u8Url}: $e" }
+                    false
+                }
+            }
+
+        /** @return 服务器返回错误时为 `null` */
+        private suspend fun <T : Any> request(
+            url: String,
+            referer: String?,
+            transform: suspend (HttpResponse) -> T,
+        ): T? {
+            val requestHeaders = buildMap {
+                config.userAgent?.let { put(HttpHeaders.UserAgent, it) }
+                referer?.let { put(HttpHeaders.Referrer, it) }
+                val cookies = config.cookies.map { it.substringBefore(';').trim() }.filter { it.isNotEmpty() }
+                if (cookies.isNotEmpty()) put(HttpHeaders.Cookie, cookies.joinToString("; "))
+            }
+            return httpClientProvider.getForVideo().use {
+                val response: HttpResponse = get(url) {
+                    accept(ContentType.Text.Html)
+                    // client 会自动在 Accept 中加入 JSON, 部分网站会因此把页面作为 JSON 字符串返回
+                    exclude(ContentType.Application.Json)
+                    videoHeaders(requestHeaders)
+                }
+                if (response.status.isSuccess()) transform(response) else null
+            }
         }
 
         private fun match(url: String): WebVideoMatcher.MatchResult? = matchers.asSequence()
@@ -132,6 +186,7 @@ class PageSourceMediaResolver(
     private companion object {
         private val logger = logger<PageSourceMediaResolver>()
         private val TIMEOUT = 15.seconds
+        private val CHECK_TIMEOUT = 4.seconds
 
         /** 包括播放页和嵌套的播放器页面 */
         private const val MAX_PAGES = 4
@@ -139,8 +194,8 @@ class PageSourceMediaResolver(
 }
 
 private val commentRegex = Regex("""<!--.*?-->""", RegexOption.DOT_MATCHES_ALL)
-private val playerConfigRegex = Regex("""player_\w+\s*=\s*(\{.*?\})\s*(?:</script>|;)""", RegexOption.DOT_MATCHES_ALL)
-private val playerUrlRegex = Regex(""""url"\s*:\s*"([^"]+)"""")
+internal val playerConfigRegex = Regex("""player_\w+\s*=\s*(\{.*?\})\s*(?:</script>|;)""", RegexOption.DOT_MATCHES_ALL)
+internal val playerUrlRegex = Regex(""""url"\s*:\s*"([^"]+)"""")
 private val playerEncryptRegex = Regex(""""encrypt"\s*:\s*"?(\d)""")
 private val mediaElementRegex = Regex("""<(?:iframe|video|source)\b[^>]*?\ssrc\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
 private val absoluteUrlRegex = Regex("""https?://[^\s"'<>\\]+""")
@@ -186,7 +241,7 @@ private fun String.decodeJsEscape(): String =
 
 private val unicodeEscapeRegex = Regex("""\\u([0-9a-fA-F]{4})""")
 
-private fun String.unescapeJson(): String =
+internal fun String.unescapeJson(): String =
     replace(unicodeEscapeRegex) { it.groupValues[1].toInt(16).toChar().toString() }.replace("\\/", "/")
 
 private fun String.unescapeHtml(): String = replace("&amp;", "&")

@@ -450,9 +450,14 @@ struct EpisodePlayerView: View {
         guard let state = model.state else { return "正在加载" }
         let source = state.selectedOption?.sourceName ?? ""
         return switch state.videoState {
-        case .searching: "正在查询数据源 \(state.completedSourceCount)/\(state.totalSourceCount)"
+        case .searching:
+            if let manualSource = state.pendingManualSourceName {
+                "正在连接 \(manualSource)（手动选择）"
+            } else {
+                "正在查询数据源 \(state.completedSourceCount)/\(state.totalSourceCount)"
+            }
         case .noMedia: "没有找到可以播放的资源"
-        case .resolving: "正在连接 \(source)"
+        case .resolving: "正在连接 \(source)\(state.isManualSourceSelected ? "（手动选择）" : "")"
         case .failed: "\(source) 无法播放，正在尝试其他数据源"
         case .episodeError: "剧集信息加载失败"
         default: "正在加载"
