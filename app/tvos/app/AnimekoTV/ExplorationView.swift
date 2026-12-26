@@ -52,8 +52,10 @@ final class ExplorationModel {
         followedPager?.close()
         followedPager = TvSubjectCatalog(application: application).followed { [weak self] page in
             MainActor.assumeIsolated {
-                self?.followed = page
-                if !page.isLoading { self?.isRefreshingFollowed = false }
+                guard let self else { return }
+                if !page.isLoading { self.isRefreshingFollowed = false }
+                // 重新创建后加载失败时没有任何条目, 保留之前的内容
+                if page.error == nil || !page.items.isEmpty { self.followed = page }
             }
         }
     }
