@@ -62,11 +62,11 @@ class TvScheduleLoader(
     private var job: Job? = null
     private var loadedDate: LocalDate? = null
 
-    /** 加载今天的时间表. 今天的已经加载时不做任何事. */
-    fun load() {
+    /** 加载今天的时间表. 今天的已经加载时不做任何事, 并返回 `false`. */
+    fun load(): Boolean {
         val timeZone = TimeZone.currentSystemDefault()
         val today = Clock.System.now().toLocalDateTime(timeZone).date
-        if (loadedDate == today) return
+        if (loadedDate == today) return false
         loadedDate = today
         job?.cancel()
         job = scope.launch(Dispatchers.Main) {
@@ -81,6 +81,7 @@ class TvScheduleLoader(
                 onUpdate(null, TvLoadError.from(e))
             }
         }
+        return true
     }
 
     /** 重新加载今天的时间表. */

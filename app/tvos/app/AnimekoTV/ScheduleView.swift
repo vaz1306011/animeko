@@ -26,7 +26,7 @@ final class ScheduleModel {
         self.application = application
     }
 
-    /// 每次显示时调用, 日期变化后会重新加载.
+    /// 每次显示和 App 回到前台时调用, 日期变化后会重新加载, 完成前保留之前的内容.
     func load() {
         error = nil
         if loader == nil {
@@ -38,7 +38,7 @@ final class ScheduleModel {
                 }
             }
         }
-        loader?.load()
+        if loader?.load() == true { isRefreshing = !days.isEmpty }
     }
 
     /// 重新加载, 完成前保留之前的内容.
