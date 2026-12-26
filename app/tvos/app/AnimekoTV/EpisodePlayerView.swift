@@ -155,10 +155,14 @@ final class EpisodePlayerModel {
     func cancelDanmakuMatch() { danmakuLoader?.cancelMatch() }
 
     func retry() {
-        if state?.videoState == .noMedia, state?.totalSourceCount == 0, let application, let route {
+        if let state, state.videoState == .noMedia, state.totalSourceCount == 0, let application, let route {
             // 数据源订阅可能已经下载完, 需要新的查询会话
             close()
-            start(application: application, route: route)
+            start(
+                application: application,
+                // 可能已经切换到其他剧集
+                route: EpisodeRoute(subjectID: route.subjectID, episodeID: state.episodeId)
+            )
         } else {
             playback?.retry()
         }
