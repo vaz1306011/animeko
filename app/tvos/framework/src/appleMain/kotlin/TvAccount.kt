@@ -9,6 +9,7 @@
 
 package me.him188.ani.tvos
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -33,6 +34,8 @@ import me.him188.ani.app.domain.session.SessionManager
 import me.him188.ani.app.domain.session.auth.QrLoginPoller
 import me.him188.ani.app.domain.session.auth.QrLoginProgress
 import me.him188.ani.utils.coroutines.childScope
+import me.him188.ani.utils.logging.logger
+import me.him188.ani.utils.logging.warn
 
 class TvUser(
     /** 用户信息尚未加载时为空 */
@@ -129,6 +132,8 @@ enum class TvQrLoginStatus {
     /** 登录成功, 会话已保存 */
     APPROVED,
     REJECTED,
+
+    /** 获取二维码或保存会话失败 */
     FAILED,
 }
 
@@ -173,18 +178,21 @@ class TvQrLogin(
         scope.launch(Dispatchers.Main) {
             QrLoginPoller(repository, deviceName).run().collect { progress ->
                 if (progress is QrLoginProgress.Scanned) nickname = progress.nickname
-                onUpdate(
-                    if (progress == QrLoginProgress.Approved) {
-                        TvQrLoginState(TvQrLoginStatus.APPROVED, null, null, saveLogin())
-                    } else {
-                        progress.toTvState()
-                    },
-                )
+                onUpdate(if (progress == QrLoginProgress.Approved) saveApprovedLogin() else progress.toTvState())
             }
         }
     }
 
     fun close() = scope.cancel()
+
+    private suspend fun saveApprovedLogin(): TvQrLoginState = try {
+        TvQrLoginState(TvQrLoginStatus.APPROVED, null, null, saveLogin())
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        logger.warn(e) { "Failed to save login" }
+        TvQrLoginState(TvQrLoginStatus.FAILED, null, null)
+    }
 
     /** @return 账号的 ID */
     private suspend fun saveLogin(): String {
@@ -219,5 +227,9 @@ class TvQrLogin(
         QrLoginProgress.Approved -> TvQrLoginState(TvQrLoginStatus.APPROVED, null, null)
         QrLoginProgress.Rejected -> TvQrLoginState(TvQrLoginStatus.REJECTED, null, null)
         is QrLoginProgress.Failed -> TvQrLoginState(TvQrLoginStatus.FAILED, null, null)
+    }
+
+    private companion object {
+        private val logger = logger<TvQrLogin>()
     }
 }

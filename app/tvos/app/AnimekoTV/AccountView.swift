@@ -349,7 +349,7 @@ struct QrLoginView: View {
             if let nickname = model.state?.nickname { "\(nickname)，请在手机上确认登录" } else { "请在手机上确认登录" }
         case .approved: "登录成功"
         case .rejected: "已在手机上取消登录"
-        case .failed: "获取二维码失败，请检查网络"
+        case .failed: "登录失败，请检查网络后重新获取二维码"
         default: "正在获取二维码"
         }
     }
