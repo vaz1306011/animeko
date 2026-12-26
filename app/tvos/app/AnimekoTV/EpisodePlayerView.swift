@@ -495,6 +495,7 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
         var readyObservation: NSKeyValueObservation?
         var speed: Float = 1
         var speedOptions: [Float] = []
+        var canSelectEpisode = false
         var hasNextEpisode = false
         var skipSegment: TvSkipSegment?
         var onTransportBarVisibilityChange: (Bool) -> Void = { _ in }
@@ -520,6 +521,7 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
         controller.transportBarCustomMenuItems = menuItems
         context.coordinator.speed = speed
         context.coordinator.speedOptions = speedOptions
+        context.coordinator.canSelectEpisode = selectEpisode != nil
         context.coordinator.hasNextEpisode = hasNextEpisode
         controller.infoViewActions = infoViewActions
         controller.customInfoViewControllers = [
@@ -551,7 +553,10 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
         controller.view.isUserInteractionEnabled = isVisible
         if controller.player !== player { controller.player = player }
         let coordinator = context.coordinator
-        if coordinator.speed != speed || coordinator.speedOptions != speedOptions {
+        // 剧集列表可能在播放开始后才加载完成
+        if coordinator.speed != speed || coordinator.speedOptions != speedOptions
+            || coordinator.canSelectEpisode != (selectEpisode != nil) {
+            coordinator.canSelectEpisode = selectEpisode != nil
             coordinator.speed = speed
             coordinator.speedOptions = speedOptions
             controller.transportBarCustomMenuItems = menuItems
