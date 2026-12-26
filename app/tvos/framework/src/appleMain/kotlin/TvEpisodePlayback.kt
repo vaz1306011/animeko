@@ -38,6 +38,7 @@ import me.him188.ani.app.domain.episode.MediaFetchSelectBundle
 import me.him188.ani.app.domain.episode.SubjectEpisodeInfoBundle
 import me.him188.ani.app.domain.episode.findNeighborEpisode
 import me.him188.ani.app.domain.foundation.LoadError
+import me.him188.ani.app.domain.media.fetch.MediaSourceFetchResult
 import me.him188.ani.app.domain.media.fetch.MediaSourceFetchState
 import me.him188.ani.app.domain.media.resolver.MediaResolver
 import me.him188.ani.app.domain.media.selector.FastestMediaAutoSelectUseCase
@@ -110,6 +111,10 @@ class TvEpisodePlaybackState(
     val selectedOptionId: String?,
     /** 是否为这部番剧手动选择过数据源. 之后播放时总是优先使用它 */
     val hasManualSource: Boolean,
+    /** 正在等待的手动选择过的数据源的名称. 它没有资源时为 `null`, 此时使用其他数据源 */
+    val pendingManualSourceName: String?,
+    /** 选择的资源是否来自手动选择过的数据源 */
+    val isManualSourceSelected: Boolean,
     /** 已经查询完毕的数据源数量 */
     val completedSourceCount: Int,
     val totalSourceCount: Int,
@@ -292,15 +297,11 @@ class TvEpisodePlayback(
     private fun observeState(session: EpisodeSession): Flow<TvEpisodePlaybackState> = combine(
         session.infoBundleFlow.onStart { emit(null) },
         session.infoLoadErrorStateFlow,
-        combine(
-            session.fetchSelectFlow.onStart { emit(null) }.flatMapLatest { observeMedia(it) },
-            manualSources.flow(subjectId).map { it != null }.distinctUntilChanged(),
-            ::Pair,
-        ),
+        session.fetchSelectFlow.onStart { emit(null) }.flatMapLatest { observeMedia(it) },
         playState.playerSession.videoLoadingState,
         player.mediampPlayer.state.map { it.mediaStatus == MediaStatus.Idle }.distinctUntilChanged(),
-    ) { info, error, (media, hasManualSource), loadingState, isPlayerIdle ->
-        buildState(session.episodeId, info, error, media, hasManualSource, loadingState, isPlayerIdle)
+    ) { info, error, media, loadingState, isPlayerIdle ->
+        buildState(session.episodeId, info, error, media, loadingState, isPlayerIdle)
     }
 
     private class MediaState(
@@ -310,10 +311,31 @@ class TvEpisodePlayback(
         val totalSourceCount: Int,
         /** 是否已经查询完毕, 并且自动选源已经结束 */
         val isCompleted: Boolean,
+        val hasManualSource: Boolean,
+        val pendingManualSourceName: String?,
+        val isManualSourceSelected: Boolean,
     )
 
+    /** 手动选择过的数据源, 以及它在查询会话中的状态. 会话中没有它时 [state] 为 `null` */
+    private class ManualSource(val id: String, val state: MediaSourceFetchState?)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun observeManualSource(sources: List<MediaSourceFetchResult>): Flow<ManualSource?> =
+        manualSources.flow(subjectId).map { it?.mediaSourceId }.distinctUntilChanged().flatMapLatest { id ->
+            if (id == null) return@flatMapLatest flowOf(null)
+            val states = sources.find { it.mediaSourceId == id }?.state ?: flowOf(null)
+            states.map { ManualSource(id, it) }
+        }
+
     private fun observeMedia(bundle: MediaFetchSelectBundle?): Flow<MediaState> {
-        if (bundle == null) return flowOf(MediaState(emptyList(), null, 0, 0, isCompleted = false))
+        if (bundle == null) {
+            return observeManualSource(emptyList()).map { manual ->
+                MediaState(
+                    emptyList(), null, 0, 0, isCompleted = false,
+                    hasManualSource = manual != null, pendingManualSourceName = null, isManualSourceSelected = false,
+                )
+            }
+        }
         val sources = bundle.mediaFetchSession.mediaSourceResults
         val sourceNames = sources.associate { it.mediaSourceId to it.sourceInfo.displayName }
         val completedCount: Flow<Int> =
@@ -325,7 +347,15 @@ class TvEpisodePlayback(
             bundle.mediaSelector.selected,
             completedCount,
             autoSelect.finishedSelector.map { it === bundle.mediaSelector }.distinctUntilChanged(),
-        ) { candidates, selected, completed, isAutoSelectFinished ->
+            observeManualSource(sources),
+        ) { candidates, selected, completed, isAutoSelectFinished, manual ->
+            val isManualSourcePending = when (manual?.state) {
+                null, MediaSourceFetchState.Disabled -> false
+                is MediaSourceFetchState.Completed ->
+                    candidates.any { it is MaybeExcludedMedia.Included && it.result.mediaSourceId == manual.id }
+
+                else -> true
+            }
             MediaState(
                 options = candidates.filterIsInstance<MaybeExcludedMedia.Included>()
                     .map { it.result }
@@ -344,6 +374,9 @@ class TvEpisodePlayback(
                 completedSourceCount = completed,
                 totalSourceCount = sources.size,
                 isCompleted = sources.isEmpty() || (completed == sources.size && isAutoSelectFinished),
+                hasManualSource = manual != null,
+                pendingManualSourceName = if (isManualSourcePending) manual?.let { sourceNames[it.id] } else null,
+                isManualSourceSelected = manual != null && selected?.mediaSourceId == manual.id,
             )
         }
     }
@@ -353,7 +386,6 @@ class TvEpisodePlayback(
         info: SubjectEpisodeInfoBundle?,
         error: LoadError?,
         media: MediaState,
-        hasManualSource: Boolean,
         loadingState: VideoLoadingState,
         isPlayerIdle: Boolean,
     ) = TvEpisodePlaybackState(
@@ -379,7 +411,9 @@ class TvEpisodePlayback(
         },
         options = media.options,
         selectedOptionId = media.selectedId,
-        hasManualSource = hasManualSource,
+        hasManualSource = media.hasManualSource,
+        pendingManualSourceName = media.pendingManualSourceName,
+        isManualSourceSelected = media.isManualSourceSelected,
         completedSourceCount = media.completedSourceCount,
         totalSourceCount = media.totalSourceCount,
     )
