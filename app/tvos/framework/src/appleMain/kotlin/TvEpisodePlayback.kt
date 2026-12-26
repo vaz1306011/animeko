@@ -257,13 +257,17 @@ class TvEpisodePlayback(
     /** 重新加载剧集信息, 或重新查询数据源. 查询会话中没有任何数据源时需要重新创建此对象. */
     fun retry() {
         val session = playState.episodeSessionFlow.value
-        if (session.infoLoadErrorStateFlow.value != null) {
-            session.restartLoad()
-            return
-        }
         backgroundScope.launch {
-            session.fetchSelectFlow.first()?.mediaFetchSession?.mediaSourceResults?.forEach { it.restart() }
-            // 重新开始自动选源
+            // 使用过期的缓存时, 加载失败后仍有剧集信息, 此时也需要重新查询数据源
+            if (session.infoLoadErrorStateFlow.value != null && session.infoBundleFlow.first() == null) {
+                session.restartLoad()
+                return@launch
+            }
+            session.fetchSelectFlow.first()?.mediaFetchSession?.mediaSourceResults
+                // restart 会启用已停用的数据源
+                ?.filter { it.state.value !is MediaSourceFetchState.Disabled }
+                ?.forEach { it.restart() }
+            // 重新加载剧集信息并开始自动选源
             playState.switchEpisode(session.episodeId)
         }
     }
