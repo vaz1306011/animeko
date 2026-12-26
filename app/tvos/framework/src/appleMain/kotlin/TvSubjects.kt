@@ -18,15 +18,18 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
 import me.him188.ani.app.data.models.episode.displayName
@@ -38,6 +41,7 @@ import me.him188.ani.app.data.models.subject.RelatedSubjectInfo
 import me.him188.ani.app.data.models.subject.SubjectCollectionCounts
 import me.him188.ani.app.data.models.subject.SubjectCollectionInfo
 import me.him188.ani.app.data.models.subject.SubjectInfo
+import me.him188.ani.app.data.models.subject.SubjectProgressInfo
 import me.him188.ani.app.data.models.subject.SubjectRelation
 import me.him188.ani.app.data.models.subject.subjectInfo
 import me.him188.ani.app.data.network.BangumiRelatedPeopleService
@@ -45,6 +49,7 @@ import me.him188.ani.app.data.network.TrendsRepository
 import me.him188.ani.app.data.persistent.database.AniDatabase
 import me.him188.ani.app.data.repository.episode.EpisodeCollectionRepository
 import me.him188.ani.app.data.repository.episode.setEpisodeWatched
+import me.him188.ani.app.data.repository.episode.toEpisodeCollectionInfo
 import me.him188.ani.app.data.repository.player.EpisodePlayHistoryRepository
 import me.him188.ani.app.data.repository.player.PlaybackHistorySyncer
 import me.him188.ani.app.data.repository.subject.CollectionsFilterQuery
@@ -68,6 +73,7 @@ import me.him188.ani.utils.logging.logger
 import me.him188.ani.utils.logging.warn
 import kotlin.math.min
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 
 class TvSubject(
     val id: Int,
@@ -291,16 +297,32 @@ class TvSubjectDetailsLoader(
         loadJob = scope.launch {
             launch { loadRelatedSubjects() }
             launch { refetchMissingEpisodes() }
+            var cached: SubjectCollectionInfo? = null
             try {
                 // 缓存过期后, observeDetails 会从服务器重新加载. 上游只能使所有条目一起过期.
                 if (invalidateCache) collections.invalidateAllCaches()
-                observeDetails().collect { onUpdate(it) }
+                coroutineScope {
+                    launch { failWhenNotFetched() }
+                    observeDetails(collections.subjectCollectionFlow(subjectId).onEach { cached = it })
+                        .collect { onUpdate(it) }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 logger.warn(e) { "Failed to load subject $subjectId" }
                 onError(TvLoadError.from(e))
             }
+            // 上游的 flow 加载失败后会结束, 而本机的修改和播放进度仍需要显示
+            cached?.let { info -> observeCachedDetails(info).collect { onUpdate(it) } }
+        }
+    }
+
+    /** 服务器没有此条目时, 上游既不保存也不抛出异常, 因此等待太久时视为失败. */
+    private suspend fun failWhenNotFetched() {
+        isFetching().collectLatest { isFetching ->
+            if (!isFetching) return@collectLatest
+            delay(FETCH_TIMEOUT)
+            throw NoSuchElementException("Subject $subjectId is not available from server")
         }
     }
 
@@ -370,22 +392,41 @@ class TvSubjectDetailsLoader(
     fun close() = scope.cancel()
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    private fun observeDetails(): Flow<TvSubjectDetails> =
-        collections.subjectCollectionFlow(subjectId).flatMapLatest { info ->
+    private fun observeDetails(subject: Flow<SubjectCollectionInfo>): Flow<TvSubjectDetails> =
+        subject.flatMapLatest { info ->
             combine(
                 histories.flowByEpisodeIds(info.episodes.map { it.episodeId }),
-                isCacheInvalidated(),
+                isFetching(),
             ) { histories, isRefreshing ->
                 info.toTvSubjectDetails(histories.associateBy { it.episodeId }, isRefreshing)
             }
         }
 
-    /** 缓存失效时 `lastFetched` 为 0, 从服务器加载后为加载的时间. */
-    private fun isCacheInvalidated(): Flow<Boolean> =
-        subjectDao.findById(subjectId).map { it?.lastFetched == 0L }.distinctUntilChanged()
+    /** 只观察本机保存的收藏, 观看状态和播放进度, 不请求服务器. 条目的其他信息使用 [info]. */
+    private fun observeCachedDetails(info: SubjectCollectionInfo): Flow<TvSubjectDetails> =
+        combine(
+            subjectDao.findById(subjectId).map { it?.collectionType ?: info.collectionType },
+            episodeDao.filterBySubjectId(subjectId),
+            histories.flowByEpisodeIds(info.episodes.map { it.episodeId }),
+        ) { collectionType, episodes, histories ->
+            val current = episodes.associateBy { it.episodeId }
+            val updated = info.episodes.map { current[it.episodeId]?.toEpisodeCollectionInfo() ?: it }
+            info.copy(
+                collectionType = collectionType,
+                episodes = updated,
+                progressInfo = SubjectProgressInfo.compute(
+                    info.subjectInfo, updated, PackedDate.now(), info.recurrence,
+                ),
+            ).toTvSubjectDetails(histories.associateBy { it.episodeId }, isRefreshing = false)
+        }
+
+    /** 没有缓存, 或缓存失效 (`lastFetched` 为 0). 从服务器加载后为加载的时间. */
+    private fun isFetching(): Flow<Boolean> =
+        subjectDao.findById(subjectId).map { it == null || it.lastFetched == 0L }.distinctUntilChanged()
 
     private companion object {
         private val logger = logger<TvSubjectDetailsLoader>()
+        private val FETCH_TIMEOUT = 30.seconds
     }
 }
 

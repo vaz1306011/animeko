@@ -28,11 +28,11 @@ final class SubjectDetailsModel {
         loader = TvSubjectDetailsLoader(
             application: application,
             subjectId: subjectID,
+            // 加载失败后仍会更新本机的内容, 因此不清除错误
             onUpdate: { [weak self] details in
                 MainActor.assumeIsolated {
                     self?.details = details
                     self?.isRefreshing = details.isRefreshing
-                    self?.error = nil
                 }
             },
             onRelatedSubjects: { [weak self] subjects in
