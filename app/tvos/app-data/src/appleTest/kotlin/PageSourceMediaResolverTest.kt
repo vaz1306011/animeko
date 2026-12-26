@@ -53,6 +53,7 @@ import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 
 class PageSourceMediaResolverTest {
     private fun page(url: String, encrypt: Int) =
@@ -94,6 +95,18 @@ class PageSourceMediaResolverTest {
         }
         assertEquals("Custom/1.0", userAgents[0])
         assertContains(userAgents[1].orEmpty(), "Mozilla/5.0")
+    }
+
+    @Test
+    fun `does not accept json when requesting pages`() = runTest {
+        val accepts = mutableListOf<String?>()
+        withServer({ request ->
+            accepts += request.header("Accept")
+            """<video src="/video.m3u8">"""
+        }) { port -> resolve("http://127.0.0.1:$port/play", userAgent = null) }
+        val accept = accepts.single().orEmpty()
+        assertContains(accept, "text/html")
+        assertFalse("json" in accept, accept)
     }
 
     @Test

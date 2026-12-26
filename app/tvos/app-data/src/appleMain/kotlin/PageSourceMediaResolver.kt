@@ -9,10 +9,13 @@
 
 package me.him188.ani.app.domain.media.resolver
 
+import io.ktor.client.plugins.contentnegotiation.exclude
+import io.ktor.client.request.accept
 import io.ktor.client.request.get
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.client.statement.request
+import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.URLDecodeException
 import io.ktor.http.decodeURLPart
@@ -104,7 +107,12 @@ class PageSourceMediaResolver(
                 if (cookies.isNotEmpty()) put(HttpHeaders.Cookie, cookies.joinToString("; "))
             }
             val (finalUrl, html) = httpClientProvider.getForVideo().use {
-                val response: HttpResponse = get(pageUrl) { videoHeaders(requestHeaders) }
+                val response: HttpResponse = get(pageUrl) {
+                    accept(ContentType.Text.Html)
+                    // client 会自动在 Accept 中加入 JSON, 部分网站会因此把页面作为 JSON 字符串返回
+                    exclude(ContentType.Application.Json)
+                    videoHeaders(requestHeaders)
+                }
                 if (!response.status.isSuccess()) return null
                 response.request.url.toString() to response.bodyAsText()
             }
