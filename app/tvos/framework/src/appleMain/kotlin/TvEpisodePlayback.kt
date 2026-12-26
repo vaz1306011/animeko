@@ -236,8 +236,10 @@ class TvEpisodePlayback(
     fun selectOption(option: TvMediaOption) {
         backgroundScope.launch {
             val selector = playState.episodeSessionFlow.value.fetchSelectFlow.first()?.mediaSelector ?: return@launch
-            if (!selector.select(option.media)) manualSources.set(subjectId, option.media)
+            selector.select(option.media)
         }
+        // 上游在 1 秒后才保存, 并且只在选择的资源变化时保存. 立即关闭播放界面或切换剧集时也需要保存
+        application.scope.launch(Dispatchers.Default) { manualSources.set(subjectId, option.media) }
     }
 
     /** 恢复自动选源, 不影响正在播放的资源. */

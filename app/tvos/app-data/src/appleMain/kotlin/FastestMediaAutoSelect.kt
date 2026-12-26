@@ -83,7 +83,7 @@ class ManualSourceStore(
         }
     }
 
-    /** 上游只在选择的资源变化时保存, 因此选择正在播放的资源时需要调用此方法. */
+    /** 保存用户手动选择的 [media]. */
     suspend fun set(subjectId: Int, media: Media) {
         val preference = repository.mediaPreferenceFlow(subjectId).first()
         repository.setMediaPreference(
