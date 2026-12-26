@@ -118,7 +118,19 @@ class PageSourceMediaResolver(
                     else -> {}
                 }
             }
-            return nestedPages.firstNotNullOfOrNull { visit(it, referer = finalUrl) }
+            // 部分页面无法加载时, 其他页面仍可能有视频
+            var failure: Exception? = null
+            for (page in nestedPages) {
+                try {
+                    visit(page, referer = finalUrl)?.let { return it }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (failure == null) failure = e
+                }
+            }
+            failure?.let { throw it }
+            return null
         }
 
         private fun match(url: String): WebVideoMatcher.MatchResult? = matchers.asSequence()
