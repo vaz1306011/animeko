@@ -37,6 +37,7 @@ import me.him188.ani.app.domain.media.cache.storage.MediaSaveDirProvider
 import me.him188.ani.app.domain.media.fetch.MediaSourceManager
 import me.him188.ani.app.domain.media.hls.CachedVideoPlaybackPreparer
 import me.him188.ani.app.domain.media.hls.HlsPlaybackPreparer
+import me.him188.ani.app.domain.media.hls.HttpsPlaybackPreparer
 import me.him188.ani.app.domain.media.hls.IFrameHlsPlaybackPreparer
 import me.him188.ani.app.domain.media.hls.PlatformHlsPlaybackPreparer
 import me.him188.ani.app.domain.media.resolver.ApiVideoMediaResolver
@@ -190,8 +191,10 @@ private fun getTvosModules(context: IosContext, scope: CoroutineScope) = module 
                     PageSourceMediaResolver(get<MediaSourceManager>().webVideoMatcherLoader, get()),
                 ),
             ),
-            preparerDelegate = CachedVideoPlaybackPreparer(
-                IFrameHlsPlaybackPreparer(PlatformHlsPlaybackPreparer(get()), get()), get(),
+            preparerDelegate = HttpsPlaybackPreparer(
+                CachedVideoPlaybackPreparer(
+                    IFrameHlsPlaybackPreparer(PlatformHlsPlaybackPreparer(get()), get()), get(),
+                ),
             ),
             httpClientProvider = get(),
             getConfig = get(),
