@@ -110,6 +110,21 @@ class PageSourceMediaResolverTest {
     }
 
     @Test
+    fun `skips unavailable lines`() = runTest {
+        withServer({ request ->
+            when (request.path) {
+                "/play" -> """<script>$.ajax({ url:"/_senfun_plays/1/ep1" })</script>"""
+                "/_senfun_plays/1/ep1" ->
+                    """{"video_plays":[{"play_data":"http://127.0.0.1:1/a.m3u8"},{"play_data":"http://${request.header("Host")}/b.m3u8"}]}"""
+
+                else -> "#EXTM3U"
+            }
+        }) { port ->
+            assertEquals("http://127.0.0.1:$port/b.m3u8", resolve("http://127.0.0.1:$port/play", userAgent = null))
+        }
+    }
+
+    @Test
     fun `tries the next nested page when one cannot be loaded`() = runTest {
         withServer({ request ->
             when (request.path) {

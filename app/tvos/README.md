@@ -26,7 +26,7 @@
 
 ## tvOS 的限制
 
-- 没有 WebKit：无法运行网页脚本，也无法处理需要浏览器的验证码。直链和 API 数据源不受影响；网页数据源由 `PageSourceMediaResolver` 从网页源码中查找视频地址，地址由脚本生成或使用网站自定义加密时无法播放，会自动换到其他数据源。
+- 没有 WebKit：无法运行网页脚本，也无法处理需要浏览器的验证码。直链和 API 数据源不受影响；网页数据源由 `PageSourceMediaResolver` 从网页源码中查找视频地址，地址由脚本生成或使用网站自定义加密时无法播放，会自动换到其他数据源。2k动漫、MiFun、森之屋动漫和嘀哩嘀哩由脚本请求地址，`SitePlayer` 为它们实现了相同的请求；网站改版后需要更新规则。
 - App 只能写入 Caches 目录：数据库、设置和登录状态都保存在其中，系统空间不足时可能会清除。
 - App Transport Security 会拦截明文 HTTP：`upgradeToHttps` 把公网的 `http://` 地址换成 `https://`，只支持 HTTP 的网站无法使用。本机、局域网和指定了其他端口的地址不替换。
 - 没有缓存和 BT：与 Android TV 版相同，使用 `enableMediaCache = false` 的装配。
