@@ -178,9 +178,9 @@ class TvEpisodePlayback(
     private val preloadJob: Job
 
     private val autoSelect = koin.get<FastestMediaAutoSelectUseCase>()
+    private val round = autoSelect.startRound()
 
     init {
-        autoSelect.startRound()
         callbackJob = backgroundScope.launch(Dispatchers.Main) {
             awaitMediaSources()
             playState.onUIReady()
@@ -277,7 +277,7 @@ class TvEpisodePlayback(
         callbackJob.cancel()
         preloadJob.cancel()
         // 立即释放, 而不是在下面的协程中, 否则会清除下一轮播放的状态
-        autoSelect.endRound()
+        autoSelect.endRound(round)
         application.scope.launch(Dispatchers.Main) {
             try {
                 withContext(Dispatchers.Default) { playState.onClose() }
