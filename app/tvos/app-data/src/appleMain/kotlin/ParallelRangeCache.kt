@@ -33,8 +33,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.io.IOException
 import me.him188.ani.app.domain.foundation.HttpClientProvider
-import me.him188.ani.app.domain.foundation.ScopedHttpClientUserAgent
-import me.him188.ani.app.domain.foundation.get
+import me.him188.ani.app.domain.foundation.getForVideo
+import me.him188.ani.app.domain.foundation.videoHeaders
 import me.him188.ani.utils.ktor.ScopedHttpClient
 import me.him188.ani.utils.ktor.UnsafeScopedHttpClientApi
 import me.him188.ani.utils.logging.logger
@@ -76,7 +76,7 @@ internal class ParallelRangeCache(
 
     /** [HttpClientProvider] 对相同的参数返回同一个 client, 因此使用不同的 `maxRequestsPerHost`. 它在 Apple 平台没有其他作用 */
     private val connections = List(MAX_DOWNLOADS) {
-        Connection(httpClientProvider.get(ScopedHttpClientUserAgent.BROWSER, maxRequestsPerHost = it + 1))
+        Connection(httpClientProvider.getForVideo(maxRequestsPerHost = it + 1))
     }
 
     /** 以下状态都只在此 scope 的单线程 dispatcher 中访问 */
@@ -232,7 +232,7 @@ internal class ParallelRangeCache(
         val start = index.toLong() * CHUNK_SIZE
         client.prepareGet(uri) {
             expectSuccess = false
-            this@ParallelRangeCache.headers.forEach { (name, value) -> header(name, value) }
+            videoHeaders(this@ParallelRangeCache.headers)
             header(HttpHeaders.Range, "bytes=${start + chunk.filled.value}-${start + CHUNK_SIZE - 1}")
         }.execute { response ->
             if (!openedSize.isCompleted) {

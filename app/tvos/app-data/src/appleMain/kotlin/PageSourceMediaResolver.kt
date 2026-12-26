@@ -10,7 +10,6 @@
 package me.him188.ani.app.domain.media.resolver
 
 import io.ktor.client.request.get
-import io.ktor.client.request.header
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.client.statement.request
@@ -24,8 +23,8 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import me.him188.ani.app.domain.foundation.HttpClientProvider
-import me.him188.ani.app.domain.foundation.ScopedHttpClientUserAgent
-import me.him188.ani.app.domain.foundation.get
+import me.him188.ani.app.domain.foundation.getForVideo
+import me.him188.ani.app.domain.foundation.videoHeaders
 import me.him188.ani.datasources.api.Media
 import me.him188.ani.datasources.api.matcher.MediaSourceWebVideoMatcherLoader
 import me.him188.ani.datasources.api.matcher.WebVideo
@@ -98,16 +97,14 @@ class PageSourceMediaResolver(
         private suspend fun visit(pageUrl: String, referer: String?): WebVideo? {
             if (visitedPages.size >= MAX_PAGES || !visitedPages.add(pageUrl)) return null
 
-            val (finalUrl, html) = httpClientProvider.get(ScopedHttpClientUserAgent.BROWSER).use {
-                val response: HttpResponse = get(pageUrl) {
-                    config.userAgent?.let { userAgent ->
-                        headers.remove(HttpHeaders.UserAgent)
-                        header(HttpHeaders.UserAgent, userAgent)
-                    }
-                    referer?.let { header(HttpHeaders.Referrer, it) }
-                    val cookies = config.cookies.map { it.substringBefore(';').trim() }.filter { it.isNotEmpty() }
-                    if (cookies.isNotEmpty()) header(HttpHeaders.Cookie, cookies.joinToString("; "))
-                }
+            val requestHeaders = buildMap {
+                config.userAgent?.let { put(HttpHeaders.UserAgent, it) }
+                referer?.let { put(HttpHeaders.Referrer, it) }
+                val cookies = config.cookies.map { it.substringBefore(';').trim() }.filter { it.isNotEmpty() }
+                if (cookies.isNotEmpty()) put(HttpHeaders.Cookie, cookies.joinToString("; "))
+            }
+            val (finalUrl, html) = httpClientProvider.getForVideo().use {
+                val response: HttpResponse = get(pageUrl) { videoHeaders(requestHeaders) }
                 if (!response.status.isSuccess()) return null
                 response.request.url.toString() to response.bodyAsText()
             }

@@ -10,7 +10,6 @@
 package me.him188.ani.app.domain.media.hls
 
 import io.ktor.client.request.get
-import io.ktor.client.request.header
 import io.ktor.client.statement.bodyAsText
 import io.ktor.client.statement.request
 import io.ktor.http.isSuccess
@@ -19,8 +18,8 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
 import kotlinx.io.IOException
 import me.him188.ani.app.domain.foundation.HttpClientProvider
-import me.him188.ani.app.domain.foundation.ScopedHttpClientUserAgent
-import me.him188.ani.app.domain.foundation.get
+import me.him188.ani.app.domain.foundation.getForVideo
+import me.him188.ani.app.domain.foundation.videoHeaders
 import me.him188.ani.app.domain.media.player.prefetch.MediaTimeRange
 import me.him188.ani.utils.logging.info
 import me.him188.ani.utils.logging.logger
@@ -103,8 +102,8 @@ class IFrameHlsPlaybackPreparer(
     }
 
     private suspend fun fetchPlaylist(uri: String, headers: Map<String, String>): HlsPlaylist =
-        httpClientProvider.get(ScopedHttpClientUserAgent.BROWSER).use {
-            val response = get(uri) { headers.forEach { (name, value) -> header(name, value) } }
+        httpClientProvider.getForVideo().use {
+            val response = get(uri) { videoHeaders(headers) }
             if (!response.status.isSuccess()) throw IOException("Remote returned ${response.status} for $uri")
             HlsPlaylist(response.request.url.toString(), response.bodyAsText())
         }
