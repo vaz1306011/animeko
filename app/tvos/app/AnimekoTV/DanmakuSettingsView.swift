@@ -123,6 +123,7 @@ struct DanmakuSettingsView: View {
 
     @ViewBuilder
     private func filters(_ state: TvDanmakuSettingsState) -> some View {
+        toggle(.traditionalFilter, state)
         toggle(.regexFilter, state)
         ForEach(state.filters, id: \.id) { filter in
             Button { selectedFilter = filter } label: {
@@ -327,6 +328,7 @@ private extension TvDanmakuOption {
         case .bottom: "底部弹幕"
         case .color: "彩色弹幕"
         case .regexFilter: "使用屏蔽规则"
+        case .traditionalFilter: "屏蔽繁体弹幕"
         default: name
         }
     }

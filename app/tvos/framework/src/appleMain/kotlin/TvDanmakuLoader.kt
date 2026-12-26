@@ -29,6 +29,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
 import me.him188.ani.app.data.repository.user.SettingsRepository
 import me.him188.ani.app.domain.danmaku.DanmakuTextConversionSettings
+import me.him188.ani.app.domain.danmaku.TraditionalDanmakuFilter
 import me.him188.ani.app.domain.episode.EpisodeDanmakuLoader
 import me.him188.ani.app.domain.episode.GetSubjectEpisodeInfoBundleFlowUseCase
 import me.him188.ani.app.domain.episode.GetSubjectEpisodeInfoBundleFlowUseCase.SubjectIdAndEpisodeId
@@ -145,7 +146,7 @@ class TvDanmakuLoader(
             }
         },
         danmakuRepository = koin.get(),
-        getDanmakuRegexFilterListFlowUseCase = koin.get(),
+        getDanmakuRegexFilterListFlowUseCase = koin.get<TraditionalDanmakuFilter>().applyTo(koin.get()),
         backgroundScope = loaderScope,
         danmakuTextConversion = combine(
             settings.danmakuConfig.flow,

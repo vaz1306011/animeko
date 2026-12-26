@@ -22,6 +22,7 @@ import kotlinx.coroutines.sync.withLock
 import me.him188.ani.app.data.models.danmaku.DanmakuRegexFilter
 import me.him188.ani.app.data.repository.player.DanmakuRegexFilterRepository
 import me.him188.ani.app.data.repository.user.SettingsRepository
+import me.him188.ani.app.domain.danmaku.TraditionalDanmakuFilter
 import me.him188.ani.danmaku.ui.DanmakuConfig
 import me.him188.ani.danmaku.ui.DanmakuConfigRanges
 import me.him188.ani.danmaku.ui.DanmakuStyle
@@ -36,7 +37,7 @@ enum class TvDanmakuProperty {
 
 /** 只有开和关的弹幕设置 */
 enum class TvDanmakuOption {
-    ENABLED, FLOATING, TOP, BOTTOM, COLOR, REGEX_FILTER,
+    ENABLED, FLOATING, TOP, BOTTOM, COLOR, REGEX_FILTER, TRADITIONAL_FILTER,
 }
 
 class TvDanmakuFilter(
@@ -82,6 +83,7 @@ class TvDanmakuSettings(
 ) {
     private val settings = application.koin.get<SettingsRepository>()
     private val filters = application.koin.get<DanmakuRegexFilterRepository>()
+    private val traditionalFilter = application.koin.get<TraditionalDanmakuFilter>()
     private val writeScope = application.scope
     private val scope: CoroutineScope = application.scope.childScope()
 
@@ -92,7 +94,8 @@ class TvDanmakuSettings(
                 settings.danmakuEnabled.flow.distinctUntilChanged(),
                 settings.danmakuFilterConfig.flow.distinctUntilChanged(),
                 filters.flow,
-            ) { config, enabled, filterConfig, filters ->
+                traditionalFilter.enabled,
+            ) { config, enabled, filterConfig, filters, blockTraditional ->
                 TvDanmakuSettingsState(
                     config = config.toTvConfig(),
                     upstreamConfig = config,
@@ -103,6 +106,7 @@ class TvDanmakuSettings(
                         if (config.enableBottom) add(TvDanmakuOption.BOTTOM)
                         if (config.enableColor) add(TvDanmakuOption.COLOR)
                         if (filterConfig.enableRegexFilter) add(TvDanmakuOption.REGEX_FILTER)
+                        if (blockTraditional) add(TvDanmakuOption.TRADITIONAL_FILTER)
                     },
                     filters = filters.map { TvDanmakuFilter(it.id, it.regex, it.enabled) },
                 )
@@ -124,6 +128,8 @@ class TvDanmakuSettings(
             TvDanmakuOption.COLOR -> settings.danmakuConfig.update { copy(enableColor = enabled) }
             TvDanmakuOption.REGEX_FILTER ->
                 settings.danmakuFilterConfig.update { copy(enableRegexFilter = enabled) }
+
+            TvDanmakuOption.TRADITIONAL_FILTER -> traditionalFilter.setEnabled(enabled)
         }
     }
 

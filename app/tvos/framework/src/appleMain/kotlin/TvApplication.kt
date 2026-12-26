@@ -31,6 +31,7 @@ import me.him188.ani.app.data.persistent.database.AniDatabase
 import me.him188.ani.app.data.repository.player.PlaybackHistorySyncer
 import me.him188.ani.app.data.repository.user.SettingsRepository
 import me.him188.ani.app.domain.danmaku.DanmakuRepository
+import me.him188.ani.app.domain.danmaku.TraditionalDanmakuFilter
 import me.him188.ani.app.domain.featureflag.FeatureFlag
 import me.him188.ani.app.domain.featureflag.FeatureFlagManager
 import me.him188.ani.app.domain.media.cache.storage.MediaSaveDirProvider
@@ -201,6 +202,7 @@ private fun getTvosModules(context: IosContext, scope: CoroutineScope) = module 
             getSourceInstances = get(),
         )
     }
+    single { TraditionalDanmakuFilter(context.dataStores.preferencesStore) }
     single<MediaResolver> { get<PlaybackPreparation>().resolver }
     single<HlsPlaybackPreparer> { get<PlaybackPreparation>().preparer }
     single {
