@@ -766,7 +766,11 @@ private final class PlayerContainerController: UIViewController {
             UIAction { [weak self] _ in self?.skipAction?.performWithSender(nil, target: nil) },
             for: .primaryActionTriggered
         )
-        // 位于系统播放界面中, 使它仍然能处理播放键和返回键
+        // 与控制栏的图标相同, 返回键只把焦点移回控制栏而不退出播放
+        let backGesture = UITapGestureRecognizer(target: self, action: #selector(leaveSkipButton))
+        backGesture.allowedPressTypes = [NSNumber(value: UIPress.PressType.menu.rawValue)]
+        skipButton.addGestureRecognizer(backGesture)
+        // 位于系统播放界面中, 使它仍然能处理播放键
         playerView.addSubview(skipButton)
         exitGuide.preferredFocusEnvironments = [playerController]
         exitGuide.isEnabled = false
@@ -808,6 +812,12 @@ private final class PlayerContainerController: UIViewController {
         setNeedsFocusUpdate()
         updateFocusIfNeeded()
         prefersSkipButton = false
+    }
+
+    @objc
+    private func leaveSkipButton() {
+        setNeedsFocusUpdate()
+        updateFocusIfNeeded()
     }
 
     override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
