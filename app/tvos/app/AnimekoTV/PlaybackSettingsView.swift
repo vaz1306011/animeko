@@ -33,6 +33,8 @@ final class PlaybackSettingsModel {
     }
 
     func setSpeed(_ speed: Float) { settings?.setSpeed(speed: speed) }
+
+    func setAdFilterMode(_ mode: TvAdFilterMode) { settings?.setAdFilterMode(mode: mode) }
 }
 
 struct PlaybackSettingsView: View {
@@ -59,6 +61,11 @@ struct PlaybackSettingsView: View {
                     onSelect: model.setSpeed
                 )
                 .disabled(state.isEnabled(option: .rememberSpeed))
+                SettingsPicker(
+                    title: "过滤贴片广告", systemImage: "rectangle.badge.minus",
+                    options: [TvAdFilterMode.all, .smart, .off], selection: state.adFilterMode, text: \.title,
+                    message: \.message, onSelect: model.setAdFilterMode
+                )
             }
         }
     }
@@ -67,6 +74,26 @@ struct PlaybackSettingsView: View {
 extension Float {
     /// 例如 `1×`, `1.25×`
     var speedText: String { "\(formatted(.number.precision(.fractionLength(0...2))))×" }
+}
+
+private extension TvAdFilterMode {
+    var title: String {
+        switch self {
+        case .all: "全开"
+        case .smart: "智能"
+        case .off: "关闭"
+        default: name
+        }
+    }
+
+    var message: String {
+        switch self {
+        case .all: "过滤所有数据源。识别广告会让视频晚 1-4 秒开播，最多 8 秒"
+        case .smart: "只过滤订阅标记为含有广告的数据源。无法播放时可以关闭"
+        case .off: "不过滤视频中插入的广告"
+        default: ""
+        }
+    }
 }
 
 private extension TvPlaybackOption {

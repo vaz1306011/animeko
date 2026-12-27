@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import me.him188.ani.app.data.models.preference.HlsAdFilteringMode
 import me.him188.ani.app.data.models.preference.VideoScaffoldConfig
 import me.him188.ani.app.data.repository.user.SettingsRepository
 import me.him188.ani.utils.coroutines.childScope
@@ -38,11 +39,21 @@ enum class TvPlaybackOption {
     REMEMBER_SPEED,
 }
 
+/** 对哪些数据源过滤视频中插入的广告. 过滤由上游的 `HlsManifestFilter` 完成. */
+enum class TvAdFilterMode(internal val upstream: HlsAdFilteringMode) {
+    ALL(HlsAdFilteringMode.ALL),
+
+    /** 只过滤订阅标记为含有广告的数据源 */
+    SMART(HlsAdFilteringMode.SMART),
+    OFF(HlsAdFilteringMode.OFF),
+}
+
 class TvPlaybackSettingsState internal constructor(
     private val enabledOptions: Set<TvPlaybackOption>,
     /** 开始播放时的倍速 */
     val speed: Float,
     val speedOptions: List<Float>,
+    val adFilterMode: TvAdFilterMode,
 ) {
     fun isEnabled(option: TvPlaybackOption): Boolean = option in enabledOptions
 }
@@ -74,6 +85,9 @@ class TvPlaybackSettings(
                         },
                         speed = config.playbackSpeed,
                         speedOptions = config.speedOptions(),
+                        adFilterMode = TvAdFilterMode.entries.first {
+                            it.upstream == config.effectiveHlsAdFilteringMode
+                        },
                     ),
                 )
             }
@@ -91,6 +105,9 @@ class TvPlaybackSettings(
     }
 
     fun setSpeed(speed: Float) = update { copy(playbackSpeed = speed) }
+
+    /** 从下一次加载视频时开始生效. */
+    fun setAdFilterMode(mode: TvAdFilterMode) = update { copy(hlsAdFilteringMode = mode.upstream) }
 
     fun close() = scope.cancel()
 
