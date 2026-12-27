@@ -9,16 +9,20 @@
 
 package me.him188.ani.tvos
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
@@ -28,11 +32,14 @@ import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.runningReduce
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import me.him188.ani.app.data.models.player.EpisodeHistory
 import me.him188.ani.app.data.models.preference.NsfwMode
 import me.him188.ani.app.data.models.subject.SubjectCollectionInfo
 import me.him188.ani.app.data.persistent.database.AniDatabase
 import me.him188.ani.app.data.repository.player.EpisodePlayHistoryRepository
+import me.him188.ani.app.data.repository.player.PlaybackHistorySyncer
 import me.him188.ani.app.data.repository.subject.SubjectCollectionRepository
 import me.him188.ani.app.data.repository.user.SettingsRepository
 import me.him188.ani.datasources.api.topic.UnifiedCollectionType
@@ -55,7 +62,7 @@ class TvTopShelfItem(
  */
 class TvTopShelfObserver(
     application: TvApplication,
-    onUpdate: (List<TvTopShelfItem>) -> Unit,
+    private val onUpdate: (List<TvTopShelfItem>) -> Unit,
 ) {
     private val koin = application.koin
     private val scope: CoroutineScope = application.scope.childScope()
@@ -64,17 +71,53 @@ class TvTopShelfObserver(
     private val subjects = mutableMapOf<Int, Flow<SubjectCollectionInfo?>>()
 
     init {
+        scope.launch(Dispatchers.Main) { observeItems().collect { onUpdate(it) } }
+    }
+
+    /**
+     * 从服务器取得其他设备的观看进度和收藏, 然后用最新的内容调用 `onUpdate`. 供 App 在后台时使用.
+     *
+     * 系统只给后台刷新约 30 秒, 因此最多执行 25 秒. 无论是否成功都会调用一次 [onComplete], 不保证在主线程.
+     */
+    fun refresh(onComplete: () -> Unit) {
         scope.launch(Dispatchers.Main) {
-            @OptIn(ExperimentalCoroutinesApi::class)
-            val candidates = combine(
-                koin.get<EpisodePlayHistoryRepository>().flow,
-                observeFollowed(),
-                ::Pair,
-            ).flatMapLatest { (histories, followed) -> observeCandidates(histories, followed) }
-            combine(candidates, koin.get<SettingsRepository>().nsfwModeFlow) { items, nsfwMode ->
-                // 无法确认是否为 NSFW 时也不显示
-                items.filter { nsfwMode == NsfwMode.DISPLAY || it.isNsfw == false }.take(MAX_COUNT).map { it.item }
-            }.collect { onUpdate(it) }
+            withTimeoutOrNull(25.seconds) {
+                coroutineScope {
+                    launch { runRefresh("play history") { koin.get<PlaybackHistorySyncer>().syncOnce() } }
+                    launch {
+                        runRefresh("followed subjects") {
+                            koin.get<SubjectCollectionRepository>()
+                                .updateRecentlyUpdatedSubjectCollections(MAX_CANDIDATES, UnifiedCollectionType.DOING)
+                        }
+                    }
+                }
+                // 重新观察会读取刚保存的数据, 并等到所有条目都加载完或失败
+                onUpdate(observeItems().first())
+            }
+        }.invokeOnCompletion { onComplete() }
+    }
+
+    /** 失败或超时后仍然使用已有的数据. */
+    private suspend fun runRefresh(name: String, block: suspend () -> Unit) {
+        try {
+            withTimeout(12.seconds) { block() }
+        } catch (e: Exception) {
+            // 超时也是 CancellationException
+            if (e is CancellationException && e !is TimeoutCancellationException) throw e
+            logger.warn(e) { "Failed to refresh $name" }
+        }
+    }
+
+    private fun observeItems(): Flow<List<TvTopShelfItem>> {
+        @OptIn(ExperimentalCoroutinesApi::class)
+        val candidates = combine(
+            koin.get<EpisodePlayHistoryRepository>().flow,
+            observeFollowed(),
+            ::Pair,
+        ).flatMapLatest { (histories, followed) -> observeCandidates(histories, followed) }
+        return combine(candidates, koin.get<SettingsRepository>().nsfwModeFlow) { items, nsfwMode ->
+            // 无法确认是否为 NSFW 时也不显示
+            items.filter { nsfwMode == NsfwMode.DISPLAY || it.isNsfw == false }.take(MAX_COUNT).map { it.item }
         }
     }
 
