@@ -108,8 +108,9 @@ final class EpisodePlayerModel {
         guard status == .playing, !hasShownPicture else { return }
         noPictureTimeout = Task { [weak self] in
             try? await Task.sleep(for: .seconds(8))
-            // 在后台时没有画面
-            guard !Task.isCancelled, let self, UIApplication.shared.applicationState == .active else { return }
+            guard !Task.isCancelled, let self else { return }
+            // 不在前台时可能没有画面, 因此重新计时
+            guard UIApplication.shared.applicationState == .active else { return restartNoPictureTimeout() }
             logger.error("playing without picture")
             playback?.reportNoPicture()
         }
