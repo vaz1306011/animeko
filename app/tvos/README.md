@@ -129,7 +129,9 @@ xcrun simctl spawn booted log stream --predicate 'subsystem == "org.openani.anim
 
 系统会在 App 挂起一段时间后回收本机服务的监听 socket，因此回到前台时，`ForegroundRestoringHlsProxyServer` 会检查能否连接，不能时在原来的端口上重新监听，使播放器从暂停的位置继续播放。
 
-HEVC 视频的标记为 `hev1` 时，AVFoundation 只播放声音而没有画面，因此本机服务会把它换成 `hvc1`。由播放器直接播放的视频不经过此处理。
+HEVC 视频的标记为 `hev1` 时，AVFoundation 只播放声音而没有画面，因此本机服务会把 MP4 索引中的 `hev1` 换成 `hvc1`，杜比视界的 `dvhe` 换成 `dvh1`。HLS 没有这个限制。索引中没有解码参数的视频无法这样播放，视为播放失败。
+
+播放 8 秒后仍没有画面时，例如 AVFoundation 不支持视频的编码，`SwitchMediaOnNoPictureExtension` 会停止播放并自动换源。
 
 拖动进度条时，由系统播放界面在上方显示目标位置的画面。系统只为 MP4 和带有 I-frame 播放列表的 HLS 显示预览，因此 `IFrameHlsPlaybackPreparer` 会为点播 HLS 生成 I-frame 播放列表，并通过本机服务提供给播放器。它把每个分片的第一个关键帧作为预览，精度为分片的长度，通常是几秒。直播没有预览。
 

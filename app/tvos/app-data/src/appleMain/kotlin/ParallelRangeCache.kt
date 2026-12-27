@@ -52,7 +52,7 @@ import kotlin.time.Duration.Companion.seconds
  * 下载的优先级从高到低为: 正在读取的分块, MP4 的索引 (`moov`), 读取位置之后的分块.
  * 索引可能位于文件末尾, 播放器要先读到它才能开始播放, 因此打开时就下载.
  *
- * 读取到的索引中, HEVC 的 `hev1` 会换成 `hvc1`, 见 [findHev1Offsets].
+ * 读取到的索引中, AVFoundation 不支持的视频标记会被替换, 见 [Mp4VideoTag].
  */
 @OptIn(UnsafeScopedHttpClientApi::class)
 internal class ParallelRangeCache(
@@ -102,21 +102,22 @@ internal class ParallelRangeCache(
 
     /** 索引的位置. 未知时为 `null` */
     private var indexOffset: Long? = null
-    private val hev1Mutex = Mutex()
-    private var hev1Offsets: List<Long>? = null
+    private val videoTagsMutex = Mutex()
+    private var videoTags: List<Mp4VideoTag>? = null
 
     init {
         scope.coroutineContext.job.invokeOnCompletion { connections.forEach { it.close() } }
     }
 
-    /** 开始下载, 返回文件大小. 服务器不支持 Range, 或文件不是 MP4 时返回 `null`. */
+    /** 开始下载, 返回文件大小. 服务器不支持 Range, 或文件不是 MP4 时返回 `null`. 下载失败时抛出异常. */
     suspend fun open(): Long? {
         val first = withContext(stateDispatcher) { startDownload(0) }
         val size = openedSize.await() ?: return null
         val filled = first.filled.first { it >= minOf(HEADER_SIZE.toLong(), size) || it == FAILED }
+        if (filled == FAILED) throw IOException("Failed to download the beginning")
         if (filled < 8 || first.data.decodeToString(4, 8) != "ftyp") return null
+        val offset = findIndexOffset(size, ::readBytes)
         withContext(stateDispatcher) {
-            val offset = findIndexOffset(first.data, filled, size)
             indexOffset = offset
             // 位于开头时会随第一个分块下载
             if (offset != null && offset >= filled && size - offset <= MAX_INDEX_SIZE) {
@@ -134,36 +135,39 @@ internal class ParallelRangeCache(
             val start = position
             position += length
             val index = indexOffset
-            val hev1 = if (index == null || position <= index) emptyList() else {
-                getHev1Offsets(index).filter { it < position && it + HVC1.size > start }
+            val tags = if (index == null || position <= index) emptyList() else {
+                getVideoTags(index).filter { it.offset < position && it.offset + Mp4VideoTag.SIZE > start }
             }
-            if (hev1.isEmpty()) {
+            if (tags.isEmpty()) {
                 write(bytes, offset, length)
             } else {
                 val replaced = bytes.copyOfRange(offset, offset + length)
-                for (tag in hev1) for (i in HVC1.indices) {
-                    val target = tag + i - start
-                    if (target in 0..<length) replaced[target.toInt()] = HVC1[i]
-                }
+                tags.forEach { it.replaceIn(replaced, start) }
                 write(replaced, 0, length)
             }
         }
     }
 
+    /** 替换视频标记后, 播放器能否解码. 需要等待索引下载. 必须在 [open] 之后调用. */
+    suspend fun isVideoDecodable(): Boolean =
+        indexOffset?.let { index -> getVideoTags(index).all { it.hasParameterSets } } ?: true
+
     /** 失败时不保存结果, 播放器重新请求时会再次查找 */
-    private suspend fun getHev1Offsets(indexOffset: Long): List<Long> = hev1Mutex.withLock {
-        hev1Offsets ?: findHev1Offsets(indexOffset, fileSize) { offset, length ->
-            val result = ByteArray(length)
-            var filled = 0
-            readOriginal(offset..<offset + length) { bytes, start, count ->
-                bytes.copyInto(result, filled, start, start + count)
-                filled += count
-            }
-            result
-        }.also {
-            if (it.isNotEmpty()) logger.info { "Replacing hev1 with hvc1 at $it" }
-            hev1Offsets = it
+    private suspend fun getVideoTags(indexOffset: Long): List<Mp4VideoTag> = videoTagsMutex.withLock {
+        videoTags ?: findVideoTags(indexOffset, fileSize, ::readBytes).also { tags ->
+            for (tag in tags) logger.info { "Replacing video tag with ${tag.replacement} at ${tag.offset}" }
+            videoTags = tags
         }
+    }
+
+    private suspend fun readBytes(offset: Long, length: Int): ByteArray {
+        val result = ByteArray(length)
+        var filled = 0
+        readOriginal(offset..<offset + length) { bytes, start, count ->
+            bytes.copyInto(result, filled, start, start + count)
+            filled += count
+        }
+        return result
     }
 
     private suspend fun readOriginal(
@@ -252,7 +256,7 @@ internal class ParallelRangeCache(
                 // 再次读取时重新下载
                 if (chunks[index] === chunk) chunks.remove(index)
                 chunk.filled.value = FAILED
-                openedSize.complete(null)
+                openedSize.completeExceptionally(e)
                 return@launch
             }
             // 此时 job 仍为 active, 需要先标记为完成才能开始下一个下载
@@ -270,7 +274,7 @@ internal class ParallelRangeCache(
                 try {
                     return downloadRemaining(connection.client, index, chunk)
                 } catch (e: Exception) {
-                    // 首个分块失败时直接播放, 不需要重试
+                    // 首个分块失败时由 open 的调用方重试
                     if (e is CancellationException || !openedSize.isCompleted || attempt == MAX_ATTEMPTS) throw e
                     delay(attempt.seconds)
                 }
@@ -328,79 +332,4 @@ internal class ParallelRangeCache(
         private const val MAX_CHUNKS = 192
         private const val MAX_INDEX_SIZE = 8 * 1024 * 1024
     }
-}
-
-private val HVC1 = "hvc1".encodeToByteArray()
-
-private fun ByteArray.readUInt(offset: Int, bytes: Int): Long =
-    (0..<bytes).fold(0L) { value, i -> (value shl 8) or (this[offset + i].toLong() and 0xFF) }
-
-/**
- * 从 MP4 开头的 [length] 字节中查找索引的位置. 无法确定时返回 `null`.
- *
- * MP4 由连续的 box 组成, 每个 box 以 4 字节的长度和 4 字节的类型开头. 索引要么在媒体数据 (`mdat`) 之前, 要么在它之后.
- */
-internal fun findIndexOffset(header: ByteArray, length: Int, fileSize: Long): Long? {
-    var offset = 0L
-    while (offset + 16 <= length) {
-        val position = offset.toInt()
-        var size = header.readUInt(position, 4)
-        val type = header.decodeToString(position + 4, position + 8)
-        if (type == "moov") return offset
-        if (size == 1L) size = header.readUInt(position + 8, 8)
-        if (size < 8) return null
-        offset += size
-        if (type == "mdat") return offset.takeIf { it < fileSize }
-    }
-    return null
-}
-
-/**
- * 查找索引中 `hev1` 的位置.
- *
- * HEVC 在 MP4 中有 `hvc1` 和 `hev1` 两种标记, 区别只在于 `hev1` 允许把解码参数也放在视频数据中.
- * AVFoundation 只支持 `hvc1`, 遇到 `hev1` 时只播放声音而没有画面. 编码器通常在两处都写入解码参数,
- * 因此直接换成 `hvc1` 就可以播放.
- *
- * @param indexOffset 见 [findIndexOffset]
- * @param read 读取文件中从 `offset` 开始的 `length` 字节
- */
-internal suspend fun findHev1Offsets(
-    indexOffset: Long,
-    fileSize: Long,
-    read: suspend (offset: Long, length: Int) -> ByteArray,
-): List<Long> {
-    val result = mutableListOf<Long>()
-
-    suspend fun visit(start: Long, end: Long, path: List<String>) {
-        var offset = start
-        while (offset + 8 <= end) {
-            val header = read(offset, minOf(16, end - offset).toInt())
-            var size = header.readUInt(0, 4)
-            val type = header.decodeToString(4, 8)
-            var headerSize = 8
-            when (size) {
-                // 直到文件末尾
-                0L -> size = end - offset
-                1L -> {
-                    if (header.size < 16) return
-                    size = header.readUInt(8, 8)
-                    headerSize = 16
-                }
-            }
-            if (size < headerSize || size > end - offset) return
-            when {
-                path.isEmpty() -> if (type == "hev1") result.add(offset + 4)
-                type == path.first() -> {
-                    // stsd 的内容之前有版本和数量, 各 4 字节
-                    val skipped = if (type == "stsd") 8 else 0
-                    visit(offset + headerSize + skipped, offset + size, path.drop(1))
-                }
-            }
-            offset += size
-        }
-    }
-
-    visit(indexOffset, fileSize, listOf("moov", "trak", "mdia", "minf", "stbl", "stsd"))
-    return result
 }

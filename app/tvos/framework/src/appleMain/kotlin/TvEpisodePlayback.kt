@@ -51,6 +51,7 @@ import me.him188.ani.app.domain.player.extension.ObserveWebMediaSourcePreference
 import me.him188.ani.app.domain.player.extension.PlaybackSpeedExtension
 import me.him188.ani.app.domain.player.extension.RememberPlayProgressExtension
 import me.him188.ani.app.domain.player.extension.SaveMediaPreferenceExtension
+import me.him188.ani.app.domain.player.extension.SwitchMediaOnNoPictureExtension
 import me.him188.ani.app.domain.player.extension.SwitchMediaOnPlayerErrorExtension
 import me.him188.ani.app.domain.player.extension.SwitchNextEpisodeExtension
 import me.him188.ani.datasources.api.Media
@@ -154,6 +155,9 @@ class TvEpisodePlayback(
         selected ?: config.playbackSpeed
     }.distinctUntilChanged()
 
+    /** 只有声音而没有画面, 因此已经停止播放的资源. 开始加载资源后为 `null` */
+    private val noPictureMediaId = MutableStateFlow<String?>(null)
+
     private val playState = EpisodeFetchSelectPlayState(
         subjectId = subjectId,
         initialEpisodeId = episodeId,
@@ -165,6 +169,7 @@ class TvEpisodePlayback(
             MarkAsWatchedExtension,
             SwitchNextEpisodeExtension.Factory { nextEpisodeFlow(subjectId, it).first() },
             SwitchMediaOnPlayerErrorExtension,
+            SwitchMediaOnNoPictureExtension.Factory(noPictureMediaId),
             AutoSelectExtension,
             SaveMediaPreferenceExtension,
             ObserveWebMediaSourcePreferenceExtension,
@@ -188,6 +193,9 @@ class TvEpisodePlayback(
         }
         preloadJob = backgroundScope.launch(Dispatchers.Default) {
             TvNextEpisodePreloader(koin, playState) { nextEpisodeFlow(subjectId, it) }.run()
+        }
+        backgroundScope.launch(Dispatchers.Main) {
+            player.mediampPlayer.state.collect { if (it.mediaStatus == MediaStatus.Opening) noPictureMediaId.value = null }
         }
         backgroundScope.launch(Dispatchers.Main) {
             speed.collect { speed ->
@@ -239,6 +247,19 @@ class TvEpisodePlayback(
     fun clearManualSource() {
         // 立即关闭播放界面时也需要保存
         application.scope.launch(Dispatchers.Default) { manualSources.clear(subjectId) }
+    }
+
+    /** 正在播放的资源只有声音而没有画面时调用. 停止播放, 并与播放失败一样自动换源. */
+    fun reportNoPicture() {
+        backgroundScope.launch(Dispatchers.Main) {
+            val media = playState.episodeSessionFlow.value.fetchSelectFlow.first()?.mediaSelector?.selected?.value
+                ?: return@launch
+            // 等待期间可能已经开始加载其他资源
+            if (player.mediampPlayer.state.value.mediaStatus != MediaStatus.Ready) return@launch
+            logger.warn { "No picture, mediaId=${media.mediaId}" }
+            playState.playerSession.stopPlayback()
+            noPictureMediaId.value = media.mediaId
+        }
     }
 
     /** 设置本次播放的倍速. 开启了记住倍速时也用于之后的播放. */
@@ -299,9 +320,14 @@ class TvEpisodePlayback(
         session.infoLoadErrorStateFlow,
         session.fetchSelectFlow.onStart { emit(null) }.flatMapLatest { observeMedia(it) },
         playState.playerSession.videoLoadingState,
-        player.mediampPlayer.state.map { it.mediaStatus == MediaStatus.Idle }.distinctUntilChanged(),
-    ) { info, error, media, loadingState, isPlayerIdle ->
-        buildState(session.episodeId, info, error, media, loadingState, isPlayerIdle)
+        combine(
+            player.mediampPlayer.state.map { it.mediaStatus == MediaStatus.Idle }.distinctUntilChanged(),
+            noPictureMediaId,
+            ::Pair,
+        ),
+    ) { info, error, media, loadingState, (isPlayerIdle, noPictureMediaId) ->
+        val hasNoPicture = media.selectedId != null && media.selectedId == noPictureMediaId
+        buildState(session.episodeId, info, error, media, loadingState, isPlayerIdle, hasNoPicture)
     }
 
     private class MediaState(
@@ -388,6 +414,7 @@ class TvEpisodePlayback(
         media: MediaState,
         loadingState: VideoLoadingState,
         isPlayerIdle: Boolean,
+        hasNoPicture: Boolean,
     ) = TvEpisodePlaybackState(
         episodeId = episodeId,
         subjectName = info?.subjectInfo?.displayName.orEmpty(),
@@ -404,7 +431,7 @@ class TvEpisodePlayback(
                     TvVideoState.SEARCHING
                 }
 
-            loadingState is VideoLoadingState.Failed -> TvVideoState.FAILED
+            loadingState is VideoLoadingState.Failed || hasNoPicture -> TvVideoState.FAILED
             // 切换剧集后, 在开始加载新的资源前 loadingState 仍是上一集的状态
             loadingState is VideoLoadingState.Succeed && !isPlayerIdle -> TvVideoState.LOADED
             else -> TvVideoState.RESOLVING
