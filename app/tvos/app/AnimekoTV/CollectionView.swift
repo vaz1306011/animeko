@@ -81,7 +81,7 @@ struct CollectionView: View {
                         }
                     }
                     .pickerStyle(.segmented)
-                    if let page = model.page, page.items.isEmpty, !page.isLoading, page.error == nil {
+                    if let page = model.page, page.hasNoResults {
                         Text("没有\(model.type.label)的条目").foregroundStyle(.secondary).padding(40)
                     } else {
                         SubjectGrid(page: model.page, loadMore: model.loadMore, retry: model.retry)

@@ -88,5 +88,3 @@ struct ExplorationView: View {
         .refreshStatus(isRefreshing: model.isRefreshing, error: model.trending?.error)
     }
 }
-
-/// 一行可以横向滚动的条目.
