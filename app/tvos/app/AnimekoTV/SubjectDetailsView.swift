@@ -150,16 +150,15 @@ struct SubjectDetailsView: View {
     }
 
     private func actions(_ details: TvSubjectDetails) -> some View {
-        HStack(spacing: 32) {
-            if let episode = details.episodes.first(where: { $0.id == details.nextEpisodeId }) {
-                Button { play(episode) } label: {
-                    Label(
-                        details.caughtUpText
-                            ?? "\(episode.isInProgress ? "继续观看" : "播放") 第 \(episode.sort) 话",
-                        systemImage: "play.fill"
-                    )
-                }
+        let episode = details.episodes.first { $0.id == details.nextEpisodeId }
+        return HStack(spacing: 32) {
+            Button {
+                if let episode { play(episode) } else { model.refresh() }
+            } label: {
+                Label(playText(details, episode), systemImage: episode == nil ? "arrow.clockwise" : "play.fill")
             }
+            // 不能停用, 否则页面上方可能没有可以获得焦点的内容, 打开时会滚动到下方
+            .opacity(episode == nil ? 0.6 : 1)
             if isLoggedIn {
                 Menu {
                     Picker("收藏", selection: Binding(
@@ -178,6 +177,11 @@ struct SubjectDetailsView: View {
                 }
             }
         }
+    }
+
+    private func playText(_ details: TvSubjectDetails, _ episode: TvEpisode?) -> String {
+        guard let episode else { return details.unplayableText ?? "" }
+        return details.caughtUpText ?? "\(episode.isInProgress ? "继续观看" : "播放") 第 \(episode.sort) 话"
     }
 
     @ViewBuilder
