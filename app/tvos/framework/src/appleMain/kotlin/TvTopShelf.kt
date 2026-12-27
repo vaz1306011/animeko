@@ -16,7 +16,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
@@ -25,6 +24,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.runningReduce
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.launch
@@ -119,15 +119,17 @@ class TvTopShelfObserver(
         loadSubject(subjectId).shareIn(scope, SharingStarted.WhileSubscribed(stopTimeoutMillis = 30_000), replay = 1)
     }
 
-    /** 加载失败或者 10 秒内没有加载完时先为 `null`, 不影响其他条目. */
+    /** 加载失败或者 10 秒内没有加载完时先为 `null`, 不影响其他条目. 失败后会重试, 间隔从 30 秒逐渐增加到 10 分钟. */
     private fun loadSubject(subjectId: Int): Flow<SubjectCollectionInfo?> = merge(
         koin.get<SubjectCollectionRepository>().subjectCollectionFlow(subjectId)
             // 首次加载时先得到条目, 然后才有剧集
             .filter { it.episodes.isNotEmpty() }
             .map<SubjectCollectionInfo, SubjectCollectionInfo?> { it }
-            .catch {
-                logger.warn(it) { "Failed to load subject $subjectId" }
+            .retryWhen { cause, attempt ->
+                logger.warn(cause) { "Failed to load subject $subjectId" }
                 emit(null)
+                delay(minOf(30 * (attempt + 1), 600).seconds)
+                true
             },
         flow {
             delay(10.seconds)
