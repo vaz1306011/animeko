@@ -390,6 +390,8 @@ struct EpisodePlayerView: View {
 
     @State private var model = EpisodePlayerModel()
     @State private var picker: Picker?
+    /// 换集或换源后很快就能播放时, 只显示黑色背景, 避免加载进度一闪而过
+    @State private var showsProgress = true
 
     var body: some View {
         ZStack {
@@ -442,6 +444,14 @@ struct EpisodePlayerView: View {
                 )
             }
         }
+        .task(id: model.isVideoVisible) {
+            if model.isVideoVisible {
+                showsProgress = false
+            } else if !showsProgress {
+                try? await Task.sleep(for: .seconds(1))
+                if !Task.isCancelled { showsProgress = true }
+            }
+        }
         // 自动连播到下一集后, 不应为新的一集匹配弹幕
         .onChange(of: model.state?.episodeId) { if picker == .danmaku { picker = nil } }
         // 显示浮动的跳过按钮时, 返回键只隐藏按钮而不退出播放
@@ -452,19 +462,21 @@ struct EpisodePlayerView: View {
 
     private var loadingView: some View {
         VStack(spacing: 32) {
-            if let state = model.state {
-                Text(state.subjectName).font(.title2).bold()
-                Text(state.episodeTitle).foregroundStyle(.secondary)
-            }
-            if !isFailed { ProgressView() }
-            Text(message)
-            HStack(spacing: 40) {
-                if isFailed { Button("重试", action: model.retry) }
-                if model.state?.options.isEmpty == false {
-                    Button("选择数据源") { picker = .source }
+            if showsProgress || isFailed {
+                if let state = model.state {
+                    Text(state.subjectName).font(.title2).bold()
+                    Text(state.episodeTitle).foregroundStyle(.secondary)
                 }
-                if isFailed, model.nextEpisodeID != nil {
-                    Button("下一集", action: model.playNextEpisode)
+                if !isFailed { ProgressView() }
+                Text(message)
+                HStack(spacing: 40) {
+                    if isFailed { Button("重试", action: model.retry) }
+                    if model.state?.options.isEmpty == false {
+                        Button("选择数据源") { picker = .source }
+                    }
+                    if isFailed, model.nextEpisodeID != nil {
+                        Button("下一集", action: model.playNextEpisode)
+                    }
                 }
             }
         }
@@ -472,7 +484,7 @@ struct EpisodePlayerView: View {
         .background {
             // 没有按钮时也需要焦点, 否则遥控器的返回键会退出 App.
             // 不能是按钮的上层视图, 否则按钮出现后焦点会丢失, 而不是移到按钮上
-            if !isFailed, model.state?.options.isEmpty != false {
+            if !isFailed, !showsProgress || model.state?.options.isEmpty != false {
                 Color.clear.focusable()
             }
         }
