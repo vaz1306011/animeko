@@ -10,6 +10,7 @@
 import AnimekoKit
 import AVKit
 import SwiftUI
+import VideoToolbox
 import os
 
 private let logger = Logger(subsystem: "org.openani.animeko.tvos", category: "player")
@@ -89,8 +90,10 @@ final class EpisodePlayerModel {
             restartNoPictureTimeout()
         }
     }
+    /// 系统在后台释放了画面, 返回后还没有重新准备好. 期间显示离开时的画面
+    var isPictureHeld = false
     /// 为 `false` 时显示加载界面
-    var isVideoVisible: Bool { isReadyForDisplay && state?.videoState == .loaded }
+    var isVideoVisible: Bool { (isReadyForDisplay || isPictureHeld) && state?.videoState == .loaded }
 
     /// 新的界面可能在移除旧界面之前就准备好, 因此忽略旧界面之后的通知
     func updateReadyForDisplay(_ isReady: Bool, from controller: AVPlayerViewController) {
@@ -404,6 +407,7 @@ struct EpisodePlayerView: View {
                     player: player,
                     isVisible: model.isVideoVisible,
                     onReadyForDisplayChange: { model.updateReadyForDisplay($0, from: $1) },
+                    onPictureHeldChange: { model.isPictureHeld = $0 },
                     danmakuView: model.danmakuView,
                     danmakuSettings: model.danmakuSettings,
                     danmakuCount: { model.danmakuCount },
@@ -526,6 +530,7 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
     let player: AVPlayer
     let isVisible: Bool
     let onReadyForDisplayChange: (Bool, AVPlayerViewController) -> Void
+    let onPictureHeldChange: (Bool) -> Void
     let danmakuView: DanmakuHostView
     let danmakuSettings: DanmakuSettingsModel
     let danmakuCount: () -> Int32?
@@ -554,6 +559,7 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
     @MainActor
     final class Coordinator: NSObject, @preconcurrency AVPlayerViewControllerDelegate {
         var readyObservation: NSKeyValueObservation?
+        var pictureHolder: PictureHolder?
         /// 设置菜单前为 `nil`
         var menuState: MenuState?
         /// 设置「简介」面板的按钮前为 `nil`
@@ -605,6 +611,9 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
             danmakuView.frame = overlay.bounds
             danmakuView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             overlay.addSubview(danmakuView)
+            context.coordinator.pictureHolder = PictureHolder(
+                controller: controller, overlay: overlay, onChange: onPictureHeldChange
+            )
         }
         controller.delegate = context.coordinator
         context.coordinator.onReadyForDisplayChange = onReadyForDisplayChange
@@ -624,7 +633,12 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
         let controller = container.playerController
         coordinator.readyObservation = nil
         let onReadyForDisplayChange = coordinator.onReadyForDisplayChange
-        DispatchQueue.main.async { onReadyForDisplayChange(false, controller) }
+        let pictureHolder = coordinator.pictureHolder
+        coordinator.pictureHolder = nil
+        DispatchQueue.main.async {
+            onReadyForDisplayChange(false, controller)
+            pictureHolder?.removePicture()
+        }
     }
 
     func updateUIViewController(_ container: PlayerContainerController, context: Context) {
@@ -689,6 +703,93 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
             }
         ))
         return items
+    }
+}
+
+/// 进入后台时保留当前的画面, 返回后显示到视频重新准备好为止.
+///
+/// 系统在 App 进入后台后释放视频的画面, 返回后需要重新解码, 期间没有画面.
+@MainActor
+private final class PictureHolder: NSObject {
+    private let controller: AVPlayerViewController
+    private let onChange: (Bool) -> Void
+    /// 位于视频之上, 弹幕和播放控件之下
+    private let imageView = UIImageView()
+    private var observations: [NSKeyValueObservation] = []
+    private var isHeld = false {
+        didSet { if isHeld != oldValue { onChange(isHeld) } }
+    }
+
+    init(controller: AVPlayerViewController, overlay: UIView, onChange: @escaping (Bool) -> Void) {
+        self.controller = controller
+        self.onChange = onChange
+        super.init()
+        imageView.frame = overlay.bounds
+        imageView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        imageView.contentMode = .scaleAspectFit
+        imageView.isHidden = true
+        overlay.insertSubview(imageView, at: 0)
+        let center = NotificationCenter.default
+        center.addObserver(
+            self, selector: #selector(hold), name: UIApplication.didEnterBackgroundNotification, object: nil
+        )
+        center.addObserver(
+            self, selector: #selector(releaseIfReady), name: UIApplication.didBecomeActiveNotification, object: nil
+        )
+    }
+
+    @objc
+    private func hold() {
+        guard !isHeld, controller.isReadyForDisplay, let player = controller.player else { return }
+        let image = controller.view.layer.firstPlayerLayer?.displayedImage
+        logger.notice("hold picture: \(image != nil), rate \(player.rate)")
+        imageView.image = image.map { UIImage(cgImage: $0) }
+        imageView.isHidden = false
+        isHeld = true
+        observations = [
+            controller.observe(\.isReadyForDisplay) { [weak self] _, _ in
+                DispatchQueue.main.async { self?.releaseIfReady() }
+            },
+            // 换集或换源后不能显示之前的画面
+            player.observe(\.currentItem) { [weak self] _, _ in
+                DispatchQueue.main.async { self?.removePicture() }
+            },
+        ]
+    }
+
+    @objc
+    private func releaseIfReady() {
+        guard controller.isReadyForDisplay, UIApplication.shared.applicationState != .background else { return }
+        removePicture()
+    }
+
+    func removePicture() {
+        guard isHeld else { return }
+        logger.notice("release picture")
+        observations = []
+        imageView.isHidden = true
+        imageView.image = nil
+        isHeld = false
+    }
+}
+
+private extension CALayer {
+    var firstPlayerLayer: AVPlayerLayer? {
+        if let layer = self as? AVPlayerLayer { return layer }
+        for layer in sublayers ?? [] {
+            if let playerLayer = layer.firstPlayerLayer { return playerLayer }
+        }
+        return nil
+    }
+}
+
+private extension AVPlayerLayer {
+    /// 正在显示的画面. 在后台不能使用 GPU, 因此由 VideoToolbox 转换
+    var displayedImage: CGImage? {
+        guard let buffer = displayedPixelBuffer() else { return nil }
+        var image: CGImage?
+        VTCreateCGImageFromCVPixelBuffer(buffer, options: nil, imageOut: &image)
+        return image
     }
 }
 
