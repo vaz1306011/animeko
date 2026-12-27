@@ -551,8 +551,8 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
         var promptedSegment: TvSkipSegment?
         var onTransportBarVisibilityChange: (Bool) -> Void = { _ in }
         var onReadyForDisplayChange: (Bool, AVPlayerViewController) -> Void = { _, _ in }
-        /// 快进或快退后, 等待目标位置的画面时暂停的视频和原来的倍速
-        private var skipping: (item: AVPlayerItem, rate: Float)?
+        /// 快进或快退后, 等待目标位置的画面时暂停的视频
+        private weak var skippingItem: AVPlayerItem?
 
         /// 播放时每次快进或快退都会调用.
         ///
@@ -571,7 +571,7 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
             let time = CMTimeMaximum(player.currentTime() + step, .zero)
             // 在结尾继续播放会从头开始, 因此跳到结尾时不暂停
             if item.duration.isNumeric, time >= item.duration { return item.duration }
-            skipping = (item, player.rate)
+            skippingItem = item
             player.pause()
             return time
         }
@@ -586,11 +586,9 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
         }
 
         func resumeAfterSkip(_ player: AVPlayer?) {
-            guard let skipping else { return }
-            self.skipping = nil
             // 等待期间可能已经换集或换源
-            guard let player, player.currentItem === skipping.item, player.rate == 0 else { return }
-            player.rate = skipping.rate
+            if let skippingItem, player?.currentItem === skippingItem { player?.play() }
+            skippingItem = nil
         }
 
         func playerViewController(
@@ -714,7 +712,7 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
 }
 
 /// 在系统播放界面处理遥控器的按键之前调用 `onPress`, 不影响系统的处理
-private final class PressObserver: UIGestureRecognizer, UIGestureRecognizerDelegate {
+private final class PressObserver: UIGestureRecognizer {
     private let onPress: () -> Void
 
     init(onPress: @escaping () -> Void) {
@@ -722,8 +720,6 @@ private final class PressObserver: UIGestureRecognizer, UIGestureRecognizerDeleg
         super.init(target: nil, action: nil)
         allowedPressTypes = [UIPress.PressType.leftArrow, .rightArrow, .select, .playPause]
             .map { NSNumber(value: $0.rawValue) }
-        cancelsTouchesInView = false
-        delegate = self
     }
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent) { onPress() }
@@ -731,11 +727,6 @@ private final class PressObserver: UIGestureRecognizer, UIGestureRecognizerDeleg
     override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent) { state = .failed }
 
     override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent) { state = .failed }
-
-    func gestureRecognizer(
-        _ gestureRecognizer: UIGestureRecognizer,
-        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
-    ) -> Bool { true }
 }
 
 private struct SourcePickerView: View {
