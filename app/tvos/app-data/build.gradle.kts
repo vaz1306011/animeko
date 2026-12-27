@@ -17,11 +17,20 @@ plugins {
 
 compileUpstreamModules(
     "app/shared/app-platform",
+    "app/shared/video-player/api",
     "app/shared/video-player/torrent-source",
     "app/shared/app-data",
     "danmaku/ui-config",
     "utils/http-downloader",
     "torrent/pikpak",
+)
+
+// 回到前台时恢复本机服务
+patchUpstreamFile(
+    sourceSet = "appleMain",
+    path = "app/shared/app-data/src/appleMain/kotlin/domain/media/hls/HlsProxyServer.apple.kt",
+    original = "HlsProxyServerFactory get() = KtorNetworkHlsProxyServer.Factory\n",
+    replacement = "HlsProxyServerFactory get() = ForegroundRestoringHlsProxyServerFactory\n",
 )
 
 val generateBuildConfig = tasks.register<GenerateBuildConfig>("generateBuildConfig") {
@@ -80,8 +89,6 @@ kotlin {
             "**/platform/ViewControllerProperties.kt",
             "**/platform/features/PlatformComponentAccessors.ios.kt",
             "**/navigation/IosBrowserNavigator.kt",
-            // 由 HlsProxyServer.tvos.kt 代替, 它在回到前台时恢复本机服务
-            "**/hls/HlsProxyServer.apple.kt",
         )
     }
 }

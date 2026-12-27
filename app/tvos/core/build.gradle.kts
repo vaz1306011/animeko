@@ -33,6 +33,14 @@ compileUpstreamModules(
     "torrent/anitorrent",
 )
 
+// 发送请求前把 http 换成 https
+patchUpstreamFile(
+    sourceSet = "appleMain",
+    path = "utils/ktor-client/src/appleMain/kotlin/DefaultClient.apple.kt",
+    original = "actual fun getPlatformKtorEngine(): HttpClientEngineFactory<*> = Darwin\n",
+    replacement = "actual fun getPlatformKtorEngine(): HttpClientEngineFactory<*> = HttpsUpgradingDarwin\n",
+)
+
 kotlin {
     sourceSets.commonMain {
         kotlin.srcDir(upstreamRoot.resolve("client/src/commonMain/gen"))
@@ -50,8 +58,6 @@ kotlin {
         }
     }
     sourceSets.appleMain {
-        // 由 TvosHttpEngine.kt 代替
-        kotlin.exclude("**/DefaultClient.apple.kt")
         dependencies {
             api(libs.ktor.client.darwin)
         }
