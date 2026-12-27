@@ -12,11 +12,13 @@ package me.him188.ani.tvos
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import me.him188.ani.app.data.models.preference.HlsAdFilteringMode
 import me.him188.ani.app.data.models.preference.VideoScaffoldConfig
 import me.him188.ani.app.data.repository.user.SettingsRepository
+import me.him188.ani.app.domain.media.loudness.VolumeNormalizationSetting
 import me.him188.ani.utils.coroutines.childScope
 
 /** 只有开和关的播放设置 */
@@ -35,6 +37,9 @@ enum class TvPlaybackOption {
 
     /** 播放时选择的倍速用于之后的所有播放 */
     REMEMBER_SPEED,
+
+    /** 统一不同视频的音量, 见 [TvVolumeNormalizer] */
+    NORMALIZE_VOLUME,
 }
 
 /** 对哪些数据源过滤视频中插入的广告. 过滤由上游的 `HlsManifestFilter` 完成. */
@@ -66,12 +71,17 @@ class TvPlaybackSettings(
     onUpdate: (TvPlaybackSettingsState) -> Unit,
 ) {
     private val settings = application.koin.get<SettingsRepository>()
+    private val volumeNormalization = application.koin.get<VolumeNormalizationSetting>()
     private val writeScope = application.scope
     private val scope: CoroutineScope = application.scope.childScope()
 
     init {
         scope.launch(Dispatchers.Main) {
-            settings.videoScaffoldConfig.flow.distinctUntilChanged().collect { config ->
+            combine(
+                settings.videoScaffoldConfig.flow.distinctUntilChanged(),
+                volumeNormalization.enabled,
+                ::Pair,
+            ).collect { (config, normalizeVolume) ->
                 onUpdate(
                     TvPlaybackSettingsState(
                         enabledOptions = buildSet {
@@ -80,6 +90,7 @@ class TvPlaybackSettings(
                             if (config.autoSkipOpEd) add(TvPlaybackOption.SKIP_OP_ED)
                             if (config.autoSwitchMediaOnPlayerError) add(TvPlaybackOption.AUTO_SWITCH_SOURCE)
                             if (config.rememberPlaybackSpeed) add(TvPlaybackOption.REMEMBER_SPEED)
+                            if (normalizeVolume) add(TvPlaybackOption.NORMALIZE_VOLUME)
                         },
                         speed = config.playbackSpeed,
                         speedOptions = config.speedOptions(),
@@ -92,15 +103,24 @@ class TvPlaybackSettings(
         }
     }
 
-    fun setEnabled(option: TvPlaybackOption, enabled: Boolean) = update {
+    fun setEnabled(option: TvPlaybackOption, enabled: Boolean) {
+        if (option == TvPlaybackOption.NORMALIZE_VOLUME) {
+            writeScope.launch(Dispatchers.Main) { volumeNormalization.setEnabled(enabled) }
+        } else {
+            update { withOption(option, enabled) }
+        }
+    }
+
+    private fun VideoScaffoldConfig.withOption(option: TvPlaybackOption, enabled: Boolean): VideoScaffoldConfig =
         when (option) {
             TvPlaybackOption.AUTO_PLAY_NEXT -> copy(autoPlayNext = enabled)
             TvPlaybackOption.AUTO_MARK_WATCHED -> copy(autoMarkDone = enabled)
             TvPlaybackOption.SKIP_OP_ED -> copy(autoSkipOpEd = enabled)
             TvPlaybackOption.AUTO_SWITCH_SOURCE -> copy(autoSwitchMediaOnPlayerError = enabled)
             TvPlaybackOption.REMEMBER_SPEED -> copy(rememberPlaybackSpeed = enabled)
+            // 不保存在 VideoScaffoldConfig 中
+            TvPlaybackOption.NORMALIZE_VOLUME -> this
         }
-    }
 
     fun setSpeed(speed: Float) = update { copy(playbackSpeed = speed) }
 

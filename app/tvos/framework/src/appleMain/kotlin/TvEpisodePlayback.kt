@@ -197,6 +197,7 @@ class TvEpisodePlayback(
         backgroundScope.launch(Dispatchers.Main) {
             player.mediampPlayer.state.collect { if (it.mediaStatus == MediaStatus.Opening) noPictureMediaId.value = null }
         }
+        backgroundScope.launch(Dispatchers.Main) { TvVolumeNormalizer(koin, player.mediampPlayer).run() }
         backgroundScope.launch(Dispatchers.Main) {
             speed.collect { speed ->
                 // 系统播放界面继续播放时使用 defaultRate
