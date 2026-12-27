@@ -80,6 +80,8 @@ kotlin {
             "**/platform/ViewControllerProperties.kt",
             "**/platform/features/PlatformComponentAccessors.ios.kt",
             "**/navigation/IosBrowserNavigator.kt",
+            // 由 HlsProxyServer.tvos.kt 代替, 它在回到前台时恢复本机服务
+            "**/hls/HlsProxyServer.apple.kt",
         )
     }
 }
