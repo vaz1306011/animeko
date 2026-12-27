@@ -14,8 +14,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import me.him188.ani.app.data.models.preference.HlsAdFilteringMode
 import me.him188.ani.app.data.models.preference.VideoScaffoldConfig
 import me.him188.ani.app.data.repository.user.SettingsRepository
@@ -112,15 +110,9 @@ class TvPlaybackSettings(
     fun close() = scope.cancel()
 
     private fun update(block: VideoScaffoldConfig.() -> VideoScaffoldConfig) {
-        writeScope.launch(Dispatchers.Main) { settings.updateVideoConfig(block) }
+        writeScope.launch(Dispatchers.Main) { settings.videoScaffoldConfig.update(block) }
     }
 }
-
-private val writeLock = Mutex()
-
-/** 上游的 `Settings.update` 先读后写, 因此需要逐个执行. */
-internal suspend fun SettingsRepository.updateVideoConfig(block: VideoScaffoldConfig.() -> VideoScaffoldConfig) =
-    writeLock.withLock { videoScaffoldConfig.update(block) }
 
 /** 可以选择的倍速, 每级 0.25 */
 internal fun VideoScaffoldConfig.speedOptions(): List<Float> =

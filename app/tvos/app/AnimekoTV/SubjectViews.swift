@@ -52,6 +52,9 @@ extension TvSubjectRelation {
 }
 
 extension TvSubjectPage {
+    /// 已经加载完成, 但没有任何条目
+    var hasNoResults: Bool { items.isEmpty && !isLoading && error == nil }
+
     /// 正在刷新已经显示的条目. 没有条目时由 `LoadStatusView` 显示加载状态.
     var isRefreshingItems: Bool { isRefreshing && !items.isEmpty }
 }

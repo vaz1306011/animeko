@@ -97,7 +97,7 @@ struct SearchView: View {
     var body: some View {
         ScrollView {
             if let page = model.page {
-                if page.items.isEmpty, !page.isLoading, page.error == nil {
+                if page.hasNoResults {
                     Text("没有找到相关条目").foregroundStyle(.secondary).padding(40)
                 } else {
                     SubjectGrid(page: page, loadMore: model.loadMore, retry: model.retry)

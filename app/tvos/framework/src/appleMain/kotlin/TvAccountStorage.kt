@@ -87,14 +87,11 @@ internal class TvAccountStorage(
     /** 当前账号的 ID. 从未选择过账号时为 [GUEST_ACCOUNT_ID]. */
     var currentAccountId: String
         get() = if (currentAccountFile.exists()) {
-            currentAccountFile.readText().trim().takeIf(::isValidId) ?: GUEST_ACCOUNT_ID
+            currentAccountFile.readText()
         } else {
             GUEST_ACCOUNT_ID
         }
-        set(value) {
-            require(isValidId(value)) { "Invalid account id: $value" }
-            currentAccountFile.replaceText(value)
-        }
+        set(value) = currentAccountFile.replaceText(value)
 
     /** 已添加的账号, 按添加顺序. 总是包含当前账号. */
     val accounts: List<TvSavedAccount>
@@ -118,7 +115,6 @@ internal class TvAccountStorage(
 
     /** 删除账号的所有数据. 不能删除正在使用的账号. */
     fun deleteAccount(accountId: String) {
-        require(isValidId(accountId)) { "Invalid account id: $accountId" }
         writeAccounts(accounts.filter { it.id != accountId })
         accountStores.remove(accountId)
         openedDatabases.remove(accountId)
@@ -131,7 +127,11 @@ internal class TvAccountStorage(
     fun getAccountStores(accountId: String): PlatformDataStoreManager =
         accountStores.getOrPut(accountId) { createAccountContext(accountId).createPlatformDataStoreManager() }
 
-    private fun accountDir(accountId: String) = dataDir.resolve("accounts").resolve(accountId)
+    private fun accountDir(accountId: String): SystemPath {
+        // 空的 ID 会指向所有账号的目录
+        require(accountId.isNotEmpty()) { "Account id must not be empty" }
+        return dataDir.resolve("accounts").resolve(accountId)
+    }
 
     private fun readAccounts(): List<TvSavedAccount> {
         if (!accountsFile.exists()) return emptyList()
@@ -140,7 +140,7 @@ internal class TvAccountStorage(
                 val fields = element.jsonObject
                 fun string(name: String) = fields[name]?.jsonPrimitive?.contentOrNull
                 TvSavedAccount(
-                    id = string("id")!!.also { require(isValidId(it)) },
+                    id = string("id")!!,
                     userId = string("userId"),
                     name = string("name").orEmpty(),
                     avatarUrl = string("avatarUrl"),
@@ -174,21 +174,15 @@ internal class TvAccountStorage(
     }
 
     /** 创建账号的上下文. 数据库会保存到此上下文的 `dataDir`. */
-    fun createAccountContext(accountId: String): IosContext {
-        require(isValidId(accountId)) { "Invalid account id: $accountId" }
-        return IosContext(
-            IosContextFiles(
-                cacheDir = deviceContext.files.cacheDir,
-                dataDir = accountDir(accountId).apply { createDirectories() },
-            ),
-        )
-    }
+    fun createAccountContext(accountId: String): IosContext = IosContext(
+        IosContextFiles(
+            cacheDir = deviceContext.files.cacheDir,
+            dataDir = accountDir(accountId).apply { createDirectories() },
+        ),
+    )
 
     private companion object {
         const val GUEST_ACCOUNT_ID = "guest"
-
-        /** ID 会用作目录名 */
-        fun isValidId(id: String) = id.isNotEmpty() && id.all { it.isLetterOrDigit() || it == '-' }
     }
 }
 

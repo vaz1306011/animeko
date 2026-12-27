@@ -15,10 +15,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import me.him188.ani.app.data.models.preference.MediaPreference
 import me.him188.ani.app.data.models.preference.MediaSelectorSettings
 import me.him188.ani.app.data.repository.media.MediaSourceSubscriptionRepository
@@ -104,7 +101,7 @@ class TvSourceSettings(
     private val updater = application.koin.get<MediaSourceSubscriptionUpdater>()
     private val writeScope = application.scope
     private val scope: CoroutineScope = application.scope.childScope()
-    private val runningUpdates = MutableStateFlow(0)
+    private val isUpdating = MutableStateFlow(false)
 
     /** 单位为秒, -1 表示一直等待 */
     val waitOptions: List<Int> = listOf(3, 5, 8, 10, 15, -1)
@@ -116,8 +113,8 @@ class TvSourceSettings(
                 subscriptions.flow,
                 settings.mediaSelectorSettings.flow,
                 settings.defaultMediaPreference.flow,
-                runningUpdates,
-            ) { instances, subscriptions, selector, preference, runningUpdates ->
+                isUpdating,
+            ) { instances, subscriptions, selector, preference, isUpdating ->
                 // tvOS 不支持 BT, 也没有本地缓存
                 val online = instances.filter {
                     !sourceManager.isLocal(it.factoryId) && it.source.kind == MediaSourceKind.WEB
@@ -138,7 +135,7 @@ class TvSourceSettings(
                             hasError = subscription.lastUpdated?.error != null,
                         )
                     },
-                    isUpdating = runningUpdates > 0,
+                    isUpdating = isUpdating,
                     waitSeconds = selector.fastSelectWebLowTierToleranceDuration.let {
                         if (it.isInfinite()) -1 else it.inWholeSeconds.toInt().coerceAtLeast(waitOptions.first())
                     },
@@ -203,22 +200,17 @@ class TvSourceSettings(
         subscriptions.flow.first().find { it.subscriptionId == subscription.id }?.let { subscriptions.remove(it) }
     }
 
-    /** 重新下载所有启用的订阅. */
-    fun updateSubscriptions() = launchUpdate { updater.updateAllOutdated(force = true) }
-
-    fun close() = scope.cancel()
-
-    /** 下载可能需要较长时间, 因此不占用 [writeLock]. */
-    private fun launchUpdate(block: suspend () -> Unit) {
-        runningUpdates.update { it + 1 }
-        writeScope.launch(Dispatchers.Main) {
-            try {
-                block()
-            } finally {
-                runningUpdates.update { it - 1 }
-            }
+    /** 重新下载所有启用的订阅. 正在更新时不能再次调用. */
+    fun updateSubscriptions() = write {
+        isUpdating.value = true
+        try {
+            updater.updateAllOutdated(force = true)
+        } finally {
+            isUpdating.value = false
         }
     }
+
+    fun close() = scope.cancel()
 
     private fun updateSelector(block: MediaSelectorSettings.() -> MediaSelectorSettings) =
         write { settings.mediaSelectorSettings.update(block) }
@@ -227,12 +219,7 @@ class TvSourceSettings(
         write { settings.defaultMediaPreference.update(block) }
 
     private fun write(block: suspend () -> Unit) {
-        // 上游的 Settings.update 先读后写, 连续按键时需要逐个执行
-        writeScope.launch(Dispatchers.Main) { writeLock.withLock { block() } }
-    }
-
-    private companion object {
-        val writeLock = Mutex()
+        writeScope.launch(Dispatchers.Main) { block() }
     }
 }
 

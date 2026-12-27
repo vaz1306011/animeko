@@ -64,7 +64,7 @@ struct DanmakuMatchView: View {
                     }
                     .onAppear { if subject.id == page.items.last?.id { search.loadMore() } }
                 }
-                if page.items.isEmpty, !page.isLoading, page.error == nil {
+                if page.hasNoResults {
                     Text("没有找到相关条目").foregroundStyle(.secondary)
                 }
                 LoadStatusView(isLoading: page.isLoading, error: page.error, retry: search.retry)
