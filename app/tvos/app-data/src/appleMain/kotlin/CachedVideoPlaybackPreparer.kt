@@ -45,14 +45,11 @@ class CachedVideoPlaybackPreparer(
         ) return prepared
 
         // 直接播放时不能替换视频标记, 可能没有画面, 因此失败时先重试一次
-        return prepareCached(prepared, isLastAttempt = false) ?: prepareCached(prepared, isLastAttempt = true) ?: prepared
+        return prepareCached(prepared) ?: prepareCached(prepared) ?: prepared
     }
 
     /** 失败时返回 `null`. 不支持缓存时返回 [prepared]. */
-    private suspend fun prepareCached(
-        prepared: HlsPlaybackPreparerResult,
-        isLastAttempt: Boolean,
-    ): HlsPlaybackPreparerResult? {
+    private suspend fun prepareCached(prepared: HlsPlaybackPreparerResult): HlsPlaybackPreparerResult? {
         val cache = ParallelRangeCache(httpClientProvider, prepared.data.uri, prepared.data.headers)
         var server: HlsProxyServer? = null
         val size: Long?
@@ -74,7 +71,7 @@ class CachedVideoPlaybackPreparer(
             // 超时也是 CancellationException, 但此时可以重试或直接播放
             if (e is CancellationException && e !is TimeoutCancellationException) throw e
             if (e is MediaSourceOpenException) throw e
-            logger.warn(e) { "Failed to cache video, ${if (isLastAttempt) "playing directly" else "retrying"}" }
+            logger.warn(e) { "Failed to cache video" }
             return null
         }
         logger.info { "Caching video, size=$size" }
