@@ -57,7 +57,15 @@ final class EpisodePlayerModel {
     @ObservationIgnored
     private var artworkTask: Task<Void, Never>?
     @ObservationIgnored
-    private var status = TvPlaybackStatus.idle
+    private var status = TvPlaybackStatus.idle { didSet { restartNoPictureTimeout() } }
+    /// 当前的视频是否出现过画面
+    @ObservationIgnored
+    private var hasShownPicture = false
+    @ObservationIgnored
+    private var noPictureTimeout: Task<Void, Never>?
+    /// 最近准备好画面的系统播放界面
+    @ObservationIgnored
+    private weak var readyController: AVPlayerViewController?
     @ObservationIgnored
     let danmakuView = DanmakuHostView()
     @ObservationIgnored
@@ -70,15 +78,37 @@ final class EpisodePlayerModel {
     /// 换集时等到 `state` 更新才变为 `false`. 如果在处理「下一集」按钮的途中移除系统播放界面, 「简介」面板会留在屏幕上
     var isVideoOpen: Bool { hasVideo || state?.videoState == .loaded }
     /// 系统播放界面已经准备好第一帧画面. 播放器在此之前就可能进入播放状态
-    var isReadyForDisplay = false {
+    private(set) var isReadyForDisplay = false {
         didSet {
             guard isReadyForDisplay != oldValue else { return }
             logger.notice("ready for display: \(self.isReadyForDisplay)")
             danmakuView.isReadyForDisplay = isReadyForDisplay
+            if isReadyForDisplay { hasShownPicture = true }
+            restartNoPictureTimeout()
         }
     }
     /// 为 `false` 时显示加载界面
     var isVideoVisible: Bool { isReadyForDisplay && state?.videoState == .loaded }
+
+    /// 新的界面可能在移除旧界面之前就准备好, 因此忽略旧界面之后的通知
+    func updateReadyForDisplay(_ isReady: Bool, from controller: AVPlayerViewController) {
+        if isReady { readyController = controller } else if readyController !== controller { return }
+        isReadyForDisplay = isReady
+    }
+
+    /// 播放器无法解码视频时不报错, 只播放声音. 播放 8 秒后仍没有画面时换源
+    private func restartNoPictureTimeout() {
+        noPictureTimeout?.cancel()
+        noPictureTimeout = nil
+        guard status == .playing, !hasShownPicture else { return }
+        noPictureTimeout = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(8))
+            // 在后台时没有画面
+            guard !Task.isCancelled, let self, UIApplication.shared.applicationState == .active else { return }
+            logger.error("playing without picture")
+            playback?.reportNoPicture()
+        }
+    }
 
     func start(application: TvApplication, route: EpisodeRoute) {
         guard playback == nil else { return }
@@ -122,6 +152,8 @@ final class EpisodePlayerModel {
         skipper?.close()
         skipper = nil
         updateSkipSegment(nil)
+        noPictureTimeout?.cancel()
+        noPictureTimeout = nil
         artworkTask?.cancel()
         artworkTask = nil
         artwork = nil
@@ -218,6 +250,7 @@ final class EpisodePlayerModel {
 
     private func update(_ snapshot: TvPlaybackSnapshot) {
         guard status != snapshot.status else { return }
+        if snapshot.status == .idle || snapshot.status == .opening { hasShownPicture = false }
         status = snapshot.status
         hasVideo = status != .idle
         danmakuView.isPlaying = status == .playing
@@ -366,7 +399,7 @@ struct EpisodePlayerView: View {
                 SystemPlayerView(
                     player: player,
                     isVisible: model.isVideoVisible,
-                    onReadyForDisplayChange: { model.isReadyForDisplay = $0 },
+                    onReadyForDisplayChange: { model.updateReadyForDisplay($0, from: $1) },
                     danmakuView: model.danmakuView,
                     danmakuSettings: model.danmakuSettings,
                     danmakuCount: { model.danmakuCount },
@@ -477,7 +510,7 @@ struct EpisodePlayerView: View {
 private struct SystemPlayerView: UIViewControllerRepresentable {
     let player: AVPlayer
     let isVisible: Bool
-    let onReadyForDisplayChange: (Bool) -> Void
+    let onReadyForDisplayChange: (Bool, AVPlayerViewController) -> Void
     let danmakuView: DanmakuHostView
     let danmakuSettings: DanmakuSettingsModel
     let danmakuCount: () -> Int32?
@@ -505,7 +538,7 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
         var skipSegment: TvSkipSegment?
         var promptedSegment: TvSkipSegment?
         var onTransportBarVisibilityChange: (Bool) -> Void = { _ in }
-        var onReadyForDisplayChange: (Bool) -> Void = { _ in }
+        var onReadyForDisplayChange: (Bool, AVPlayerViewController) -> Void = { _, _ in }
 
         func playerViewController(
             _ playerViewController: AVPlayerViewController,
@@ -540,10 +573,14 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
         }
         controller.delegate = context.coordinator
         context.coordinator.onReadyForDisplayChange = onReadyForDisplayChange
-        context.coordinator.readyObservation = controller.observe(\.isReadyForDisplay, options: .new) { controller, _ in
+        context.coordinator.readyObservation = controller.observe(\.isReadyForDisplay, options: .new) {
+            [weak coordinator = context.coordinator] controller, _ in
             // 可能在更新界面时通知, 此时不能修改界面的状态
             let isReady = controller.isReadyForDisplay
-            DispatchQueue.main.async { onReadyForDisplayChange(isReady) }
+            DispatchQueue.main.async {
+                // 移除界面后观察为 nil
+                if coordinator?.readyObservation != nil { onReadyForDisplayChange(isReady, controller) }
+            }
         }
         return controller
     }
@@ -551,7 +588,7 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
     static func dismantleUIViewController(_ controller: AVPlayerViewController, coordinator: Coordinator) {
         coordinator.readyObservation = nil
         let onReadyForDisplayChange = coordinator.onReadyForDisplayChange
-        DispatchQueue.main.async { onReadyForDisplayChange(false) }
+        DispatchQueue.main.async { onReadyForDisplayChange(false, controller) }
     }
 
     func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {
