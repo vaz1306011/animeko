@@ -540,14 +540,21 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
     let hasNextEpisode: Bool
     let playNextEpisode: () -> Void
 
+    /// 决定 `menuItems` 的内容
+    struct MenuState: Equatable {
+        let speed: Float
+        let speedOptions: [Float]
+        let canSelectEpisode: Bool
+        let skipSegment: TvSkipSegment?
+    }
+
     @MainActor
     final class Coordinator: NSObject, @preconcurrency AVPlayerViewControllerDelegate {
         var readyObservation: NSKeyValueObservation?
-        var speed: Float = 1
-        var speedOptions: [Float] = []
-        var canSelectEpisode = false
-        var hasNextEpisode = false
-        var skipSegment: TvSkipSegment?
+        /// 设置菜单前为 `nil`
+        var menuState: MenuState?
+        /// 设置「简介」面板的按钮前为 `nil`
+        var hasNextEpisode: Bool?
         var promptedSegment: TvSkipSegment?
         var onTransportBarVisibilityChange: (Bool) -> Void = { _ in }
         var onReadyForDisplayChange: (Bool, AVPlayerViewController) -> Void = { _, _ in }
@@ -608,12 +615,6 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
         controller.player = player
         // 系统的倍速菜单不经过 mediamp, 暂停后继续播放时会失效, 因此使用自己的菜单
         controller.speeds = []
-        controller.transportBarCustomMenuItems = menuItems
-        context.coordinator.speed = speed
-        context.coordinator.speedOptions = speedOptions
-        context.coordinator.canSelectEpisode = selectEpisode != nil
-        context.coordinator.hasNextEpisode = hasNextEpisode
-        controller.infoViewActions = infoViewActions
         controller.customInfoViewControllers = [
             DanmakuSettingsPanelController(model: danmakuSettings, count: danmakuCount, match: matchDanmaku),
         ]
@@ -652,12 +653,11 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
         if controller.player !== player { controller.player = player }
         let coordinator = context.coordinator
         // 剧集列表可能在播放开始后才加载完成
-        if coordinator.speed != speed || coordinator.speedOptions != speedOptions
-            || coordinator.canSelectEpisode != (selectEpisode != nil) || coordinator.skipSegment != skipSegment {
-            coordinator.skipSegment = skipSegment
-            coordinator.canSelectEpisode = selectEpisode != nil
-            coordinator.speed = speed
-            coordinator.speedOptions = speedOptions
+        let menuState = MenuState(
+            speed: speed, speedOptions: speedOptions, canSelectEpisode: selectEpisode != nil, skipSegment: skipSegment
+        )
+        if coordinator.menuState != menuState {
+            coordinator.menuState = menuState
             controller.transportBarCustomMenuItems = menuItems
         }
         if coordinator.hasNextEpisode != hasNextEpisode {
