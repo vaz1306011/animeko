@@ -98,7 +98,7 @@ class PlaybackPreparation(
      * 解析 [media], 并取得播放列表或视频的开头.
      *
      * @return 服务器无法提供视频时为 `null`
-     * @throws PreparedPlayback.UnresolvableException 无法得到视频地址
+     * @throws PreparedPlayback.UnresolvableException 无法得到视频地址, 或播放器不支持此视频
      */
     suspend fun prepare(media: Media, episode: EpisodeMetadata, startPositionMillis: Long): PreparedPlayback? {
         if (!resolverDelegate.supports(media)) throw PreparedPlayback.UnresolvableException(null)
@@ -115,7 +115,12 @@ class PlaybackPreparation(
 
         val data = coroutineScope { provider.open(this) }
         val options = createOptions(media.mediaSourceId)
-        val result = preparerDelegate.prepare(data, options, startPositionMillis.takeIf { it > 0 })
+        val result = try {
+            preparerDelegate.prepare(data, options, startPositionMillis.takeIf { it > 0 })
+        } catch (e: MediaSourceOpenException) {
+            logger.warn { "Failed to open ${media.mediaId}: $e" }
+            throw PreparedPlayback.UnresolvableException(e)
+        }
         // 准备失败时没有 session, 但也可能只是不需要代理
         if (result.session == null && !isAvailable(data)) return null
         return PreparedPlayback(media, provider, PreparedPlayback.Video(data, options, result), startPositionMillis)

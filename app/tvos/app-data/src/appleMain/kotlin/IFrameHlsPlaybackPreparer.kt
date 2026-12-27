@@ -10,13 +10,17 @@
 package me.him188.ani.app.domain.media.hls
 
 import io.ktor.client.request.get
+import io.ktor.client.request.prepareGet
+import io.ktor.client.statement.bodyAsChannel
 import io.ktor.client.statement.bodyAsText
 import io.ktor.client.statement.request
 import io.ktor.http.isSuccess
+import io.ktor.utils.io.readRemaining
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
 import kotlinx.io.IOException
+import kotlinx.io.readByteArray
 import me.him188.ani.app.domain.foundation.HttpClientProvider
 import me.him188.ani.app.domain.foundation.getForVideo
 import me.him188.ani.app.domain.foundation.videoHeaders
@@ -51,8 +55,11 @@ class IFrameHlsPlaybackPreparer(
         options: HlsPlaybackOptions,
         startPositionHintMillis: Long?,
     ): HlsPlaybackPreparerResult {
+        val isHls = data.uri.contains(".m3u8", ignoreCase = true)
+        // 上游只检查地址中是否有 .m3u8, 会把视频当作播放列表完整下载
+        if (isHls && !data.uri.hasM3u8Path() && !isPlaylist(data)) return HlsPlaybackPreparerResult(data)
         val prepared = delegate.prepare(data, options, startPositionHintMillis)
-        if (!data.uri.contains(".m3u8", ignoreCase = true)) return prepared
+        if (!isHls) return prepared
         return try {
             withTimeout(TIMEOUT) { addIFrames(prepared) }
         } catch (e: Exception) {
@@ -64,6 +71,22 @@ class IFrameHlsPlaybackPreparer(
             logger.warn(e) { "Failed to add I-frame playlist, seek preview is unavailable" }
             prepared
         }
+    }
+
+    /** 只读取开头的内容. 失败时视为不是播放列表. */
+    private suspend fun isPlaylist(data: UriMediaData): Boolean = try {
+        withTimeout(TIMEOUT) {
+            httpClientProvider.getForVideo().use {
+                prepareGet(data.uri) { videoHeaders(data.headers) }.execute { response ->
+                    val start = response.bodyAsChannel().readRemaining(PLAYLIST_TAG_MAX_LENGTH).readByteArray()
+                    response.status.isSuccess() && "#EXTM3U" in start.decodeToString()
+                }
+            }
+        }
+    } catch (e: Exception) {
+        if (e is CancellationException && e !is TimeoutCancellationException) throw e
+        logger.warn(e) { "Failed to check whether the video is HLS" }
+        false
     }
 
     private suspend fun addIFrames(prepared: HlsPlaybackPreparerResult): HlsPlaybackPreparerResult {
@@ -134,8 +157,15 @@ class IFrameHlsPlaybackPreparer(
         /** 不超过上游的分片缓存上限 */
         private const val PRELOAD_MILLIS = 60_000L
         private const val MASTER_PATH = "/master.m3u8"
+
+        /** `#EXTM3U` 之前可能有 BOM */
+        private const val PLAYLIST_TAG_MAX_LENGTH = 16L
     }
 }
+
+/** 地址的路径中是否有 `.m3u8`. 只在域名或参数中有时, 不能确定是播放列表. */
+internal fun String.hasM3u8Path(): Boolean = substringAfter("://").substringBefore('#').substringBefore('?')
+    .substringAfter('/', missingDelimiterValue = "").contains(".m3u8", ignoreCase = true)
 
 private const val I_FRAMES_PATH = "/iframes.m3u8"
 

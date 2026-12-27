@@ -12,7 +12,10 @@ package me.him188.ani.app.domain.media.hls
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import me.him188.ani.app.domain.foundation.HttpClientProvider
+import me.him188.ani.app.domain.media.resolver.MediaSourceOpenException
+import me.him188.ani.app.domain.media.resolver.OpenFailures
 import me.him188.ani.utils.logging.info
 import me.him188.ani.utils.logging.logger
 import me.him188.ani.utils.logging.warn
@@ -24,7 +27,7 @@ import kotlin.time.Duration.Companion.seconds
  *
  * 数据源的服务器通常限制每个连接的速度, 只比视频的码率略高, 而播放器只用一个连接下载.
  *
- * 其他格式, 本地文件和不支持 Range 的服务器使用 [delegate] 的结果.
+ * 其他格式, 本地文件和不支持 Range 的服务器使用 [delegate] 的结果. 播放器无法解码视频时抛出 [MediaSourceOpenException].
  */
 class CachedVideoPlaybackPreparer(
     private val delegate: HlsPlaybackPreparer,
@@ -38,10 +41,19 @@ class CachedVideoPlaybackPreparer(
         val prepared = delegate.prepare(data, options, startPositionHintMillis)
         val uri = prepared.data.uri
         if (prepared.session != null || !uri.startsWith("http", ignoreCase = true) ||
-            uri.contains(".m3u8", ignoreCase = true)
+            uri.hasM3u8Path()
         ) return prepared
 
-        val cache = ParallelRangeCache(httpClientProvider, uri, prepared.data.headers)
+        // 直接播放时不能替换视频标记, 可能没有画面, 因此失败时先重试一次
+        return prepareCached(prepared, isLastAttempt = false) ?: prepareCached(prepared, isLastAttempt = true) ?: prepared
+    }
+
+    /** 失败时返回 `null`. 不支持缓存时返回 [prepared]. */
+    private suspend fun prepareCached(
+        prepared: HlsPlaybackPreparerResult,
+        isLastAttempt: Boolean,
+    ): HlsPlaybackPreparerResult? {
+        val cache = ParallelRangeCache(httpClientProvider, prepared.data.uri, prepared.data.headers)
         var server: HlsProxyServer? = null
         val size: Long?
         try {
@@ -50,15 +62,20 @@ class CachedVideoPlaybackPreparer(
                 cache.close()
                 return prepared
             }
+            // 索引下载得太慢时先开始播放
+            if (withTimeoutOrNull(CHECK_TIMEOUT) { cache.isVideoDecodable() } == false) {
+                throw MediaSourceOpenException(OpenFailures.UNSUPPORTED_VIDEO_SOURCE, "No HEVC parameter sets in index")
+            }
             server = PlatformHlsProxyServerFactory.create()
             server.start { request, sink -> serve(cache, size, request, sink) }
         } catch (e: Exception) {
             server?.close()
             cache.close()
-            // 超时也是 CancellationException, 但此时可以直接播放
+            // 超时也是 CancellationException, 但此时可以重试或直接播放
             if (e is CancellationException && e !is TimeoutCancellationException) throw e
-            logger.warn(e) { "Failed to cache video, playing directly" }
-            return prepared
+            if (e is MediaSourceOpenException) throw e
+            logger.warn(e) { "Failed to cache video, ${if (isLastAttempt) "playing directly" else "retrying"}" }
+            return null
         }
         logger.info { "Caching video, size=$size" }
         return HlsPlaybackPreparerResult(
@@ -111,6 +128,7 @@ class CachedVideoPlaybackPreparer(
     private companion object {
         private val logger = logger<CachedVideoPlaybackPreparer>()
         private val TIMEOUT = 8.seconds
+        private val CHECK_TIMEOUT = 3.seconds
 
         /** 读取后 [ParallelRangeCache] 会继续下载之后的一段 */
         private const val PRELOAD_SIZE = 4L * 1024 * 1024
