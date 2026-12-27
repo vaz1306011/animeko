@@ -24,7 +24,7 @@ final class EpisodePlayerModel {
     private(set) var speedOptions: [Float] = []
     /// 没有可以播放的下一集时为 `nil`
     private(set) var nextEpisodeID: Int32?
-    /// 播放进度所在的片头或片尾. 控制栏在此期间一直提供跳过按钮
+    /// 播放进度所在的片头或片尾. 在此期间显示控制栏时, 也显示跳过按钮
     private(set) var skipSegment: TvSkipSegment?
     /// 是否用画面上的浮动按钮提示跳过
     private(set) var isSkipPrompted = false { didSet { restartSkipTimeout() } }
@@ -34,6 +34,8 @@ final class EpisodePlayerModel {
     }
     /// 系统在显示播放控件时隐藏浮动按钮
     var isSkipPromptVisible: Bool { isSkipPrompted && !isTransportBarVisible }
+    /// 是否在控制栏上方显示跳过按钮
+    var isSkipButtonVisible: Bool { skipSegment != nil && isTransportBarVisible }
 
     @ObservationIgnored
     private var application: TvApplication?
@@ -411,6 +413,7 @@ struct EpisodePlayerView: View {
                     selectSpeed: model.selectSpeed,
                     skipSegment: model.skipSegment,
                     isSkipPrompted: model.isSkipPrompted,
+                    isSkipButtonVisible: model.isSkipButtonVisible,
                     skip: model.skip,
                     onTransportBarVisibilityChange: { model.isTransportBarVisible = $0 },
                     selectSource: { picker = .source },
@@ -532,6 +535,7 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
     let selectSpeed: (Float) -> Void
     let skipSegment: TvSkipSegment?
     let isSkipPrompted: Bool
+    let isSkipButtonVisible: Bool
     let skip: () -> Void
     let onTransportBarVisibilityChange: (Bool) -> Void
     let selectSource: () -> Void
@@ -545,7 +549,6 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
         let speed: Float
         let speedOptions: [Float]
         let canSelectEpisode: Bool
-        let skipSegment: TvSkipSegment?
     }
 
     @MainActor
@@ -610,8 +613,9 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    func makeUIViewController(context: Context) -> AVPlayerViewController {
-        let controller = AVPlayerViewController()
+    func makeUIViewController(context: Context) -> PlayerContainerController {
+        let container = PlayerContainerController()
+        let controller = container.playerController
         controller.player = player
         // 系统的倍速菜单不经过 mediamp, 暂停后继续播放时会失效, 因此使用自己的菜单
         controller.speeds = []
@@ -638,23 +642,25 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
                 if coordinator?.readyObservation != nil { onReadyForDisplayChange(isReady, controller) }
             }
         }
-        return controller
+        return container
     }
 
-    static func dismantleUIViewController(_ controller: AVPlayerViewController, coordinator: Coordinator) {
+    static func dismantleUIViewController(_ container: PlayerContainerController, coordinator: Coordinator) {
+        let controller = container.playerController
         coordinator.readyObservation = nil
         let onReadyForDisplayChange = coordinator.onReadyForDisplayChange
         DispatchQueue.main.async { onReadyForDisplayChange(false, controller) }
     }
 
-    func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {
+    func updateUIViewController(_ container: PlayerContainerController, context: Context) {
+        let controller = container.playerController
         // 被加载界面遮住时不能获得焦点
         controller.view.isUserInteractionEnabled = isVisible
         if controller.player !== player { controller.player = player }
         let coordinator = context.coordinator
         // 剧集列表可能在播放开始后才加载完成
         let menuState = MenuState(
-            speed: speed, speedOptions: speedOptions, canSelectEpisode: selectEpisode != nil, skipSegment: skipSegment
+            speed: speed, speedOptions: speedOptions, canSelectEpisode: selectEpisode != nil
         )
         if coordinator.menuState != menuState {
             coordinator.menuState = menuState
@@ -665,10 +671,11 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
             controller.infoViewActions = infoViewActions
         }
         coordinator.onTransportBarVisibilityChange = onTransportBarVisibilityChange
+        container.updateSkipButton(action: isSkipButtonVisible ? skipSegment.map(skipAction) : nil)
         let promptedSegment = isSkipPrompted ? skipSegment : nil
         guard coordinator.promptedSegment != promptedSegment else { return }
         coordinator.promptedSegment = promptedSegment
-        // 系统把 contextualActions 显示为画面上的浮动按钮, 并自动获得焦点. 显示控制栏时会隐藏它们
+        // 系统把 contextualActions 显示为画面上的浮动按钮, 并自动获得焦点. 显示控制栏时会隐藏它们, 由 container 的按钮代替
         controller.contextualActions = promptedSegment.map { [skipAction($0)] } ?? []
     }
 
@@ -692,12 +699,11 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
     }
 
     private var menuItems: [UIMenuElement] {
-        var items: [UIMenuElement] = skipSegment.map { [skipAction($0)] } ?? []
-        items.append(
+        var items: [UIMenuElement] = [
             UIAction(title: "数据源", image: UIImage(systemName: "antenna.radiowaves.left.and.right")) { _ in
                 selectSource()
-            }
-        )
+            },
+        ]
         if let selectEpisode {
             items.append(UIAction(title: "选集", image: UIImage(systemName: "list.bullet")) { _ in selectEpisode() })
         }
@@ -727,6 +733,105 @@ private final class PressObserver: UIGestureRecognizer {
     override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent) { state = .failed }
 
     override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent) { state = .failed }
+}
+
+/// 包含系统播放界面, 并在显示控制栏时提供浮动的跳过按钮.
+///
+/// 按钮位于控制栏的图标上方. 系统播放界面不会把焦点移到自己的控件之外, 因此从图标向上移动失败时,
+/// 由此控制器把焦点移到按钮. 只有包含当前焦点的控制器才能请求移动焦点, 所以需要它作为系统播放界面的上层.
+private final class PlayerContainerController: UIViewController {
+    let playerController = AVPlayerViewController()
+    private let skipButton = UIButton(configuration: .skip)
+    /// 从按钮向下回到控制栏
+    private let exitGuide = UIFocusGuide()
+    private var skipAction: UIAction?
+    private var prefersSkipButton = false
+
+    override var preferredFocusEnvironments: [any UIFocusEnvironment] {
+        prefersSkipButton ? [skipButton] : [playerController]
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        addChild(playerController)
+        let playerView = playerController.view!
+        playerView.frame = view.bounds
+        playerView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(playerView)
+        playerController.didMove(toParent: self)
+
+        skipButton.isHidden = true
+        skipButton.translatesAutoresizingMaskIntoConstraints = false
+        skipButton.addAction(
+            UIAction { [weak self] _ in self?.skipAction?.performWithSender(nil, target: nil) },
+            for: .primaryActionTriggered
+        )
+        // 与控制栏的图标相同, 返回键只把焦点移回控制栏而不退出播放
+        let backGesture = UITapGestureRecognizer(target: self, action: #selector(leaveSkipButton))
+        backGesture.allowedPressTypes = [NSNumber(value: UIPress.PressType.menu.rawValue)]
+        skipButton.addGestureRecognizer(backGesture)
+        // 位于系统播放界面中, 使它仍然能处理播放键
+        playerView.addSubview(skipButton)
+        exitGuide.preferredFocusEnvironments = [playerController]
+        exitGuide.isEnabled = false
+        playerView.addLayoutGuide(exitGuide)
+        NSLayoutConstraint.activate([
+            // 与控制栏的图标右对齐
+            skipButton.trailingAnchor.constraint(equalTo: playerView.trailingAnchor, constant: -80),
+            skipButton.bottomAnchor.constraint(equalTo: playerView.bottomAnchor, constant: -320),
+            exitGuide.leadingAnchor.constraint(equalTo: playerView.leadingAnchor),
+            exitGuide.trailingAnchor.constraint(equalTo: playerView.trailingAnchor),
+            exitGuide.topAnchor.constraint(equalTo: skipButton.bottomAnchor),
+            exitGuide.bottomAnchor.constraint(equalTo: playerView.bottomAnchor),
+        ])
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(focusMovementDidFail), name: UIFocusSystem.movementDidFailNotification, object: nil
+        )
+    }
+
+    /// `action` 为 `nil` 时隐藏按钮
+    func updateSkipButton(action: UIAction?) {
+        skipAction = action
+        if let action {
+            skipButton.configuration?.title = action.title
+            skipButton.configuration?.image = action.image
+        }
+        skipButton.isHidden = action == nil
+    }
+
+    @objc
+    private func focusMovementDidFail(_ notification: Notification) {
+        guard !skipButton.isHidden,
+              let context = notification.userInfo?[UIFocusSystem.focusUpdateContextUserInfoKey] as? UIFocusUpdateContext,
+              context.focusHeading.contains(.up),
+              let item = context.previouslyFocusedView, item.isDescendant(of: playerController.view) else { return }
+        // 焦点在进度条上时, 焦点所在的视图铺满屏幕, 由系统移到图标. 只处理按钮正下方的那一行图标
+        let distance = item.convert(item.bounds, to: view).minY - skipButton.convert(skipButton.bounds, to: view).maxY
+        guard (0..<100).contains(distance) else { return }
+        prefersSkipButton = true
+        setNeedsFocusUpdate()
+        updateFocusIfNeeded()
+        prefersSkipButton = false
+    }
+
+    @objc
+    private func leaveSkipButton() {
+        setNeedsFocusUpdate()
+        updateFocusIfNeeded()
+    }
+
+    override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
+        super.didUpdateFocus(in: context, with: coordinator)
+        exitGuide.isEnabled = context.nextFocusedItem === skipButton
+    }
+}
+
+private extension UIButton.Configuration {
+    static var skip: Self {
+        var configuration: Self = if #available(tvOS 26.0, *) { .glass() } else { .gray() }
+        configuration.imagePadding = 12
+        return configuration
+    }
 }
 
 private struct SourcePickerView: View {
