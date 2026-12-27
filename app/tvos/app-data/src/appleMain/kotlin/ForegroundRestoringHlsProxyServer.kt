@@ -27,7 +27,6 @@ import me.him188.ani.utils.coroutines.IO_
 import me.him188.ani.utils.logging.info
 import me.him188.ani.utils.logging.logger
 import platform.Foundation.NSNotificationCenter
-import platform.Foundation.NSURL
 import platform.UIKit.UIApplicationWillEnterForegroundNotification
 import platform.posix.AF_INET
 import platform.posix.EINPROGRESS
@@ -50,17 +49,9 @@ import platform.posix.socket
 import platform.posix.socklen_tVar
 import platform.darwin.inet_addr
 
-// 代替上游的 HlsProxyServer.apple.kt
-
-internal actual val PlatformHlsProxyServerFactory: HlsProxyServerFactory = HlsProxyServerFactory {
+/** 只供本机的播放器使用, 因此总是监听 127.0.0.1. */
+internal val ForegroundRestoringHlsProxyServerFactory = HlsProxyServerFactory {
     ForegroundRestoringHlsProxyServer(KtorNetworkHlsProxyServer.create())
-}
-
-internal actual fun resolveHlsUri(baseUri: String, uri: String): String {
-    val parsed = NSURL.URLWithString(uri) ?: return uri
-    if (parsed.scheme != null) return uri
-    val base = NSURL.URLWithString(baseUri) ?: return uri
-    return NSURL.URLWithString(uri, relativeToURL = base)?.absoluteString ?: uri
 }
 
 /**

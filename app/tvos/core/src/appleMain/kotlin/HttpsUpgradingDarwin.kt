@@ -9,20 +9,14 @@
 
 package me.him188.ani.utils.ktor
 
-import io.ktor.client.HttpClientConfig
 import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.engine.HttpClientEngineFactory
 import io.ktor.client.engine.darwin.Darwin
 import io.ktor.client.engine.darwin.DarwinClientEngineConfig
-import io.ktor.client.statement.HttpResponse
 import platform.Foundation.NSURL
 
-// 代替上游的 DefaultClient.apple.kt
-
-actual fun getPlatformKtorEngine(): HttpClientEngineFactory<*> = HttpsUpgradingDarwin
-
 /** 发送前用 [upgradeToHttps] 替换地址, 对重定向后的请求也有效. `HttpResponse.request` 仍然是原来的地址. */
-private object HttpsUpgradingDarwin : HttpClientEngineFactory<DarwinClientEngineConfig> {
+internal object HttpsUpgradingDarwin : HttpClientEngineFactory<DarwinClientEngineConfig> {
     override fun create(block: DarwinClientEngineConfig.() -> Unit): HttpClientEngine = Darwin.create {
         block()
         configureRequest {
@@ -32,10 +26,3 @@ private object HttpsUpgradingDarwin : HttpClientEngineFactory<DarwinClientEngine
         }
     }
 }
-
-/** 与上游相同, 由 NSURLSession 限制每个 host 的连接数. */
-actual fun HttpClientConfig<*>.engineMaxRequestsPerHost(value: Int) {
-}
-
-/** 与上游相同, NSURLSession 总是在少数几条连接上发送同一 host 的请求. */
-actual fun HttpResponse.sharesConnectionsAcrossRequests(): Boolean = true

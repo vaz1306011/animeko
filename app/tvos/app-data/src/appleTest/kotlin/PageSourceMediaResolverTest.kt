@@ -26,7 +26,7 @@ import me.him188.ani.app.domain.foundation.UserAgentFeatureHandler
 import me.him188.ani.app.domain.foundation.VersionExpiryFeature
 import me.him188.ani.app.domain.foundation.WebSourceIdentityFeatureHandler
 import me.him188.ani.app.domain.media.hls.HlsProxyRequest
-import me.him188.ani.app.domain.media.hls.PlatformHlsProxyServerFactory
+import me.him188.ani.app.domain.media.hls.KtorNetworkHlsProxyServer
 import me.him188.ani.app.domain.settings.NoProxyProvider
 import me.him188.ani.datasources.api.DefaultMedia
 import me.him188.ani.datasources.api.EpisodeSort
@@ -151,7 +151,7 @@ class PageSourceMediaResolverTest {
         headers.entries.find { it.key.equals(name, ignoreCase = true) }?.value
 
     private suspend fun withServer(respond: (HlsProxyRequest) -> String, block: suspend (port: Int) -> Unit) {
-        PlatformHlsProxyServerFactory.create().use { server ->
+        KtorNetworkHlsProxyServer.create().use { server ->
             server.start { request, sink ->
                 val body = respond(request).encodeToByteArray()
                 val header = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n"

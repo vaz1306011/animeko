@@ -36,8 +36,9 @@ val Project.upstreamRoot get() = rootDir.resolve("../..")
 fun Project.compileUpstreamModules(vararg modules: String) {
     val kotlin = extensions.getByType<KotlinMultiplatformExtension>()
     for (module in modules) {
-        val src = upstreamRoot.resolve("$module/src")
-        check(src.isDirectory) { "上游模块不存在或已移动: $module" }
+        val directory = upstreamRoot.resolve(module)
+        check(directory.resolve("build.gradle.kts").isFile) { "上游模块不存在或已移动: $module" }
+        val src = directory.resolve("src")
         for ((upstream, target) in sourceSetMapping) {
             kotlin.sourceSets.named(target) {
                 this.kotlin.srcDir(src.resolve("$upstream/kotlin"))

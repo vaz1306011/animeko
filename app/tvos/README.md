@@ -168,6 +168,7 @@ App 位于主屏幕第一行并被选中时，屏幕上方显示当前账号可�
 合并后运行上面的编译检查。可能需要处理的情况：
 
 - 上游移动或删除了模块：构建会提示 `上游模块不存在或已移动`，更新对应 `build.gradle.kts` 中的模块列表。
+- 上游修改了 tvOS 版替换的代码：构建会提示 `需要检查替换规则`，更新对应 `build.gradle.kts` 中的 `patchUpstreamFile`。只替换一个文件中的少量代码时使用它，不要排除整个文件再复制其余内容，这样上游在同一文件中的其他修改会直接生效。
 - 上游使用了新的 Compose UI 类型：在 `:compose-stubs` 中补上，或排除只用于界面的文件。
 - 上游模块增加了依赖：在对应的 `build.gradle.kts` 中补上。
 - 上游升级 mediamp 后提示 KVO observer 结构有变化：检查 `buildSrc` 中的 `ExtractMediampSources`。
