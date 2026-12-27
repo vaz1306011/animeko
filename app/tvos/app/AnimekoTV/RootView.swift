@@ -29,7 +29,6 @@ struct RootView: View {
     @State private var history: PlaybackHistoryModel
     @State private var path = NavigationPath()
     @State private var isLoginPresented = false
-    @State private var topShelf: TopShelfPublisher
     @Environment(\.scenePhase) private var scenePhase
 
     init(application: TvApplication, app: AppModel) {
@@ -39,7 +38,6 @@ struct RootView: View {
         _schedule = State(initialValue: ScheduleModel(application: application))
         _collection = State(initialValue: CollectionModel(application: application))
         _exploration = State(initialValue: ExplorationModel(application: application))
-        _topShelf = State(initialValue: TopShelfPublisher(application: application))
         _account = State(initialValue: AccountModel(application: application))
         _history = State(initialValue: PlaybackHistoryModel(application: application))
     }
@@ -78,7 +76,6 @@ struct RootView: View {
         .task {
             exploration.start()
             account.start()
-            topShelf.start()
             openLaunchArguments()
         }
         .onOpenURL { url in

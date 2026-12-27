@@ -13,6 +13,7 @@ import SwiftUI
 @main
 struct AnimekoTVApp: App {
     @State private var model = AppModel()
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
@@ -23,6 +24,13 @@ struct AnimekoTVApp: App {
                 ProgressView("正在切换账号")
             }
         }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { TopShelfPublisher.scheduleRefresh() }
+        }
+        .backgroundTask(.appRefresh(TopShelfPublisher.refreshTaskID)) {
+            TopShelfPublisher.scheduleRefresh()
+            await model.refreshTopShelf()
+        }
     }
 }
 
@@ -30,10 +38,24 @@ struct AnimekoTVApp: App {
 @Observable
 final class AppModel {
     /// 正在切换账号时为 nil
-    private(set) var application: TvApplication? = TvApplicationKt.startTvApplication()
+    private(set) var application: TvApplication? {
+        didSet { topShelf = application.map(TopShelfPublisher.init) }
+    }
+
+    /// 系统在后台启动 App 时可能不显示界面, 因此不由界面持有
+    @ObservationIgnored
+    private var topShelf: TopShelfPublisher?
 
     @ObservationIgnored
     private let switcher = TvAccountSwitcher()
+
+    init() {
+        let application = TvApplicationKt.startTvApplication()
+        self.application = application
+        topShelf = TopShelfPublisher(application: application)
+    }
+
+    func refreshTopShelf() async { await topShelf?.refresh() }
 
     func switchAccount(to accountID: String) {
         guard let application, application.accountId != accountID else { return }

@@ -163,6 +163,12 @@ App 位于主屏幕第一行并被选中时，屏幕上方显示当前账号可�
 
 内容由独立进程中的扩展 `TopShelf` 提供。它不启动 Kotlin 部分，只读取 App 通过 App Group 写入的列表：`TvTopShelfObserver` 观察播放记录和收藏，`TopShelfPublisher` 写入并通知系统刷新。与 App 内的列表相同，只在用户选择直接显示时才包含 NSFW 条目。扩展通过 `animeko-tv://subject/<条目 ID>?episode=<剧集 ID>` 打开 App。
 
+App 在后台时，系统会不定期唤醒它，由 `TvTopShelfObserver.refresh` 从服务器取得其他设备的观看进度和收藏，因此在手机上看过后不打开 App 也会更新。每次进入后台时请求在 15 分钟后唤醒，实际时间由系统决定，可能是几小时后；用户关闭后台刷新或强制退出 App 后不会唤醒。模拟器不支持 `BGTaskScheduler`，只能在 Apple TV 上测试：用 Xcode 运行，让 App 进入后台后暂停，在 LLDB 中执行以下命令，继续运行后会立即触发：
+
+```
+e -l objc -- (void)[[BGTaskScheduler sharedScheduler] _simulateLaunchForTaskWithIdentifier:@"org.openani.animeko.tvos.refresh-top-shelf"]
+```
+
 模拟器首次安装扩展后可能不显示内容，重启模拟器即可。
 
 ## 弹幕
