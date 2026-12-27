@@ -551,6 +551,45 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
         var promptedSegment: TvSkipSegment?
         var onTransportBarVisibilityChange: (Bool) -> Void = { _ in }
         var onReadyForDisplayChange: (Bool, AVPlayerViewController) -> Void = { _, _ in }
+        /// 快进或快退后, 等待目标位置的画面时暂停的视频
+        private weak var skippingItem: AVPlayerItem?
+
+        /// 播放时每次快进或快退都会调用.
+        ///
+        /// 播放中跳转时, 播放器会继续播放原来的内容, 直到目标位置加载完成, 并且在画面解码完成之前就播放声音.
+        /// 因此先暂停, 画面准备好后再继续播放.
+        func playerViewController(
+            _ playerViewController: AVPlayerViewController,
+            timeToSeekAfterUserNavigatedFrom oldTime: CMTime,
+            to targetTime: CMTime
+        ) -> CMTime {
+            let step = targetTime - oldTime
+            // 快进和快退每次 10 秒. 拖动进度条时直接使用目标位置
+            guard let player = playerViewController.player, let item = player.currentItem,
+                  player.rate != 0, abs(step.seconds) < 11 else { return targetTime }
+            // 连按时, 系统提供的 oldTime 可能还没有包含之前的跳转
+            let time = CMTimeMaximum(player.currentTime() + step, .zero)
+            // 在结尾继续播放会从头开始, 因此跳到结尾时不暂停
+            if item.duration.isNumeric, time >= item.duration { return item.duration }
+            skippingItem = item
+            player.pause()
+            return time
+        }
+
+        /// 目标位置的画面已经准备好
+        func playerViewController(
+            _ playerViewController: AVPlayerViewController,
+            willResumePlaybackAfterUserNavigatedFrom oldTime: CMTime,
+            to targetTime: CMTime
+        ) {
+            resumeAfterSkip(playerViewController.player)
+        }
+
+        func resumeAfterSkip(_ player: AVPlayer?) {
+            // 等待期间可能已经换集或换源
+            if let skippingItem, player?.currentItem === skippingItem { player?.play() }
+            skippingItem = nil
+        }
 
         func playerViewController(
             _ playerViewController: AVPlayerViewController,
@@ -584,6 +623,10 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
             overlay.addSubview(danmakuView)
         }
         controller.delegate = context.coordinator
+        // 系统在暂停时不累计快进的次数, 因此等待画面期间再次按键时, 在系统处理之前先继续播放
+        controller.view.addGestureRecognizer(PressObserver { [weak controller, weak coordinator = context.coordinator] in
+            coordinator?.resumeAfterSkip(controller?.player)
+        })
         context.coordinator.onReadyForDisplayChange = onReadyForDisplayChange
         context.coordinator.readyObservation = controller.observe(\.isReadyForDisplay, options: .new) {
             [weak coordinator = context.coordinator] controller, _ in
@@ -666,6 +709,24 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
         ))
         return items
     }
+}
+
+/// 在系统播放界面处理遥控器的按键之前调用 `onPress`, 不影响系统的处理
+private final class PressObserver: UIGestureRecognizer {
+    private let onPress: () -> Void
+
+    init(onPress: @escaping () -> Void) {
+        self.onPress = onPress
+        super.init(target: nil, action: nil)
+        allowedPressTypes = [UIPress.PressType.leftArrow, .rightArrow, .select, .playPause]
+            .map { NSNumber(value: $0.rawValue) }
+    }
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent) { onPress() }
+
+    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent) { state = .failed }
+
+    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent) { state = .failed }
 }
 
 private struct SourcePickerView: View {
