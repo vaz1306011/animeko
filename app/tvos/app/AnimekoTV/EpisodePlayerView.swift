@@ -24,14 +24,16 @@ final class EpisodePlayerModel {
     private(set) var speedOptions: [Float] = []
     /// 没有可以播放的下一集时为 `nil`
     private(set) var nextEpisodeID: Int32?
-    /// 正在提示跳过的片头或片尾
-    private(set) var skipSegment: TvSkipSegment? { didSet { restartSkipTimeout() } }
+    /// 播放进度所在的片头或片尾. 控制栏在此期间一直提供跳过按钮
+    private(set) var skipSegment: TvSkipSegment?
+    /// 是否用画面上的浮动按钮提示跳过
+    private(set) var isSkipPrompted = false { didSet { restartSkipTimeout() } }
     var isTransportBarVisible = false {
         // 缓冲时系统可能重复通知相同的值
         didSet { if isTransportBarVisible != oldValue { restartSkipTimeout() } }
     }
-    /// 系统在显示播放控件时隐藏跳过按钮
-    var isSkipButtonVisible: Bool { skipSegment != nil && !isTransportBarVisible }
+    /// 系统在显示播放控件时隐藏浮动按钮
+    var isSkipPromptVisible: Bool { isSkipPrompted && !isTransportBarVisible }
 
     @ObservationIgnored
     private var application: TvApplication?
@@ -119,7 +121,7 @@ final class EpisodePlayerModel {
         danmakuSettings.close()
         skipper?.close()
         skipper = nil
-        dismissSkip()
+        updateSkipSegment(nil)
         artworkTask?.cancel()
         artworkTask = nil
         artwork = nil
@@ -173,25 +175,26 @@ final class EpisodePlayerModel {
         dismissSkip()
     }
 
-    /// 隐藏跳过按钮. 再次进入片头或片尾时才会重新显示.
+    /// 隐藏浮动按钮. 再次进入片头或片尾时才会重新显示.
     func dismissSkip() {
-        if skipSegment != nil { logger.notice("skip prompt hidden") }
-        skipSegment = nil
+        if isSkipPrompted { logger.notice("skip prompt hidden") }
+        isSkipPrompted = false
     }
 
-    private func promptSkip(_ segment: TvSkipSegment?) {
+    private func updateSkipSegment(_ segment: TvSkipSegment?) {
+        skipSegment = segment
         guard let segment else { return dismissSkip() }
         logger.notice("skip prompt: \(segment.startMillis)-\(segment.endMillis) ms")
-        skipSegment = segment
+        isSkipPrompted = true
     }
 
-    /// 按钮显示 10 秒后隐藏
+    /// 浮动按钮显示 5 秒后隐藏
     private func restartSkipTimeout() {
         skipTimeout?.cancel()
         skipTimeout = nil
-        guard isSkipButtonVisible else { return }
+        guard isSkipPromptVisible else { return }
         skipTimeout = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(10))
+            try? await Task.sleep(for: .seconds(5))
             if !Task.isCancelled { self?.dismissSkip() }
         }
     }
@@ -289,9 +292,9 @@ final class EpisodePlayerModel {
     private func observeOpEd(episodeID: Int32) {
         guard let application, let player else { return }
         skipper?.close()
-        dismissSkip()
+        updateSkipSegment(nil)
         skipper = TvOpEdSkipper(application: application, player: player, episodeId: episodeID) { [weak self] segment in
-            MainActor.assumeIsolated { self?.promptSkip(segment) }
+            MainActor.assumeIsolated { self?.updateSkipSegment(segment) }
         }
     }
 
@@ -372,6 +375,7 @@ struct EpisodePlayerView: View {
                     speedOptions: model.speedOptions,
                     selectSpeed: model.selectSpeed,
                     skipSegment: model.skipSegment,
+                    isSkipPrompted: model.isSkipPrompted,
                     skip: model.skip,
                     onTransportBarVisibilityChange: { model.isTransportBarVisible = $0 },
                     selectSource: { picker = .source },
@@ -407,8 +411,8 @@ struct EpisodePlayerView: View {
         }
         // 自动连播到下一集后, 不应为新的一集匹配弹幕
         .onChange(of: model.state?.episodeId) { if picker == .danmaku { picker = nil } }
-        // 显示跳过按钮时, 返回键只隐藏按钮而不退出播放
-        .onExitCommand(perform: model.isSkipButtonVisible ? { model.dismissSkip() } : nil)
+        // 显示浮动的跳过按钮时, 返回键只隐藏按钮而不退出播放
+        .onExitCommand(perform: model.isSkipPromptVisible ? { model.dismissSkip() } : nil)
         .onAppear { model.start(application: application, route: route) }
         .onDisappear { model.close() }
     }
@@ -482,6 +486,7 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
     let speedOptions: [Float]
     let selectSpeed: (Float) -> Void
     let skipSegment: TvSkipSegment?
+    let isSkipPrompted: Bool
     let skip: () -> Void
     let onTransportBarVisibilityChange: (Bool) -> Void
     let selectSource: () -> Void
@@ -498,6 +503,7 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
         var canSelectEpisode = false
         var hasNextEpisode = false
         var skipSegment: TvSkipSegment?
+        var promptedSegment: TvSkipSegment?
         var onTransportBarVisibilityChange: (Bool) -> Void = { _ in }
         var onReadyForDisplayChange: (Bool) -> Void = { _ in }
 
@@ -555,7 +561,8 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
         let coordinator = context.coordinator
         // 剧集列表可能在播放开始后才加载完成
         if coordinator.speed != speed || coordinator.speedOptions != speedOptions
-            || coordinator.canSelectEpisode != (selectEpisode != nil) {
+            || coordinator.canSelectEpisode != (selectEpisode != nil) || coordinator.skipSegment != skipSegment {
+            coordinator.skipSegment = skipSegment
             coordinator.canSelectEpisode = selectEpisode != nil
             coordinator.speed = speed
             coordinator.speedOptions = speedOptions
@@ -566,14 +573,17 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
             controller.infoViewActions = infoViewActions
         }
         coordinator.onTransportBarVisibilityChange = onTransportBarVisibilityChange
-        guard coordinator.skipSegment != skipSegment else { return }
-        coordinator.skipSegment = skipSegment
-        // 系统把 contextualActions 显示为画面上的浮动按钮, 并自动获得焦点
-        controller.contextualActions = skipSegment.map { segment in
-            [UIAction(
-                title: segment.isEnding ? "跳过片尾" : "跳过片头", image: UIImage(systemName: "forward.end.fill")
-            ) { _ in skip() }]
-        } ?? []
+        let promptedSegment = isSkipPrompted ? skipSegment : nil
+        guard coordinator.promptedSegment != promptedSegment else { return }
+        coordinator.promptedSegment = promptedSegment
+        // 系统把 contextualActions 显示为画面上的浮动按钮, 并自动获得焦点. 显示控制栏时会隐藏它们
+        controller.contextualActions = promptedSegment.map { [skipAction($0)] } ?? []
+    }
+
+    private func skipAction(_ segment: TvSkipSegment) -> UIAction {
+        UIAction(
+            title: segment.isEnding ? "跳过片尾" : "跳过片头", image: UIImage(systemName: "forward.end.fill")
+        ) { _ in skip() }
     }
 
     /// 「简介」面板中的按钮
@@ -590,11 +600,12 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
     }
 
     private var menuItems: [UIMenuElement] {
-        var items: [UIMenuElement] = [
+        var items: [UIMenuElement] = skipSegment.map { [skipAction($0)] } ?? []
+        items.append(
             UIAction(title: "数据源", image: UIImage(systemName: "antenna.radiowaves.left.and.right")) { _ in
                 selectSource()
-            },
-        ]
+            }
+        )
         if let selectEpisode {
             items.append(UIAction(title: "选集", image: UIImage(systemName: "list.bullet")) { _ in selectEpisode() })
         }
