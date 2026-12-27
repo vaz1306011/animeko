@@ -112,6 +112,8 @@ struct SettingsPicker<Value: Hashable>: View {
     let options: [Value]
     let selection: Value
     let text: (Value) -> String
+    /// 选项页中每个选项的说明
+    var message: (Value) -> String = { _ in "" }
     let onSelect: (Value) -> Void
 
     var body: some View {
@@ -137,7 +139,7 @@ private struct SettingsOptionsPage<Value: Hashable>: View {
                     dismiss()
                 } label: {
                     HStack {
-                        Text(picker.text(option))
+                        SettingsLabel(title: picker.text(option), message: picker.message(option))
                         Spacer()
                         if option == picker.selection { Image(systemName: "checkmark") }
                     }
