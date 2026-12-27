@@ -21,7 +21,6 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.mapNotNull
 import me.him188.ani.app.domain.episode.CreateMediaFetchSelectBundleFlowUseCase
 import me.him188.ani.app.domain.episode.EpisodeFetchSelectPlayState
 import me.him188.ani.app.domain.episode.GetSubjectEpisodeInfoBundleFlowUseCase
@@ -33,13 +32,16 @@ import me.him188.ani.app.domain.player.VideoLoadingState
 import me.him188.ani.utils.logging.logger
 import me.him188.ani.utils.logging.warn
 import org.koin.core.Koin
+import org.openani.mediamp.MediaStatus
+import org.openani.mediamp.features.Buffering
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
 /**
- * 当前剧集即将结束时, 提前为下一集选源并下载开头的一段视频, 使自动连播时立即开始播放.
+ * 播放当前剧集时, 提前为下一集选源并下载开头的一段视频, 使切换到下一集时立即开始播放.
  *
  * 选源规则与切换剧集时相同, 见 [FastestMediaAutoSelectUseCase]. 更换数据源后会重新准备.
+ * 视频地址可能有时效, 因此播放期间会定期更新.
  *
  * @param nextEpisode 参数为当前剧集 ID, 没有下一集时为 `null`
  */
@@ -73,19 +75,45 @@ internal class TvNextEpisodePreloader(
         }
     }
 
-    private suspend fun preloadWhilePlaying(episodeId: Int, session: MediaFetchSession) {
-        // 先让当前剧集缓冲
-        delay(START_DELAY)
-        val player = playState.playerSession.player
-        combine(
-            player.mediaProperties.mapNotNull { it?.durationMillis?.takeIf { duration -> duration > 0 } },
-            player.currentPositionMillis,
-        ) { duration, position -> duration - position <= BEFORE_END.inWholeMilliseconds }.first { it }
-        preload(episodeId, session)
+    private suspend fun preloadWhilePlaying(episodeId: Int, session: MediaFetchSession): Nothing {
+        var retryDelay = MIN_RETRY_DELAY
+        while (true) {
+            awaitSufficientBuffer()
+            if (preload(episodeId, session)) {
+                retryDelay = MIN_RETRY_DELAY
+                delay(REFRESH_INTERVAL)
+            } else {
+                // 已经尝试过所有数据源, 逐渐延长间隔以避免频繁请求
+                delay(retryDelay)
+                retryDelay = minOf(retryDelay * 2, MAX_RETRY_DELAY)
+            }
+        }
     }
 
-    /** @param session 同一番剧的各集共用查询会话, 因此不需要重新查询 */
-    private suspend fun preload(episodeId: Int, session: MediaFetchSession) = coroutineScope {
+    /**
+     * 等到当前剧集正在播放, 并且已经缓冲了足够的内容, 避免与它争用网络.
+     *
+     * 网络较慢时可能一直等待, 此时不预载. 暂停或播放结束时也会等待, 避免一直更新.
+     */
+    private suspend fun awaitSufficientBuffer() {
+        val player = playState.playerSession.player
+        val buffering = player.features[Buffering] ?: return
+        combine(
+            player.state, player.currentPositionMillis, player.mediaProperties, buffering.bufferedPositionMillis,
+        ) { state, position, properties, bufferedPosition ->
+            val target = position + MIN_BUFFER.inWholeMilliseconds
+            // 接近结尾时, 只需要缓冲到结尾. 缓冲的位置可能略早于时长
+            val end = properties?.durationMillis?.takeIf { it > 0 }?.let { it - 1000 } ?: Long.MAX_VALUE
+            state.mediaStatus == MediaStatus.Ready && state.playWhenReady && !state.isBuffering &&
+                    bufferedPosition >= minOf(target, end)
+        }.first { it }
+    }
+
+    /**
+     * @param session 同一番剧的各集共用查询会话, 因此不需要重新查询
+     * @return 是否找到了可以播放的资源
+     */
+    private suspend fun preload(episodeId: Int, session: MediaFetchSession): Boolean = coroutineScope {
         val sessions = SubjectMediaFetchSessions(this) { session }
         try {
             val info = getInfoBundle(flowOf(SubjectIdAndEpisodeId(playState.subjectId, episodeId)))
@@ -95,6 +123,7 @@ internal class TvNextEpisodePreloader(
             throw e
         } catch (e: Exception) {
             logger.warn(e) { "Failed to preload next episode, episodeId=$episodeId" }
+            false
         } finally {
             sessions.close()
         }
@@ -102,9 +131,11 @@ internal class TvNextEpisodePreloader(
 
     private companion object {
         private val logger = logger<TvNextEpisodePreloader>()
-        private val START_DELAY = 20.seconds
+        private val MIN_BUFFER = 30.seconds
+        private val MIN_RETRY_DELAY = 5.seconds
+        private val MAX_RETRY_DELAY = 1.minutes
 
-        /** 早于通常的片尾, 使跳过片尾时也已经准备好 */
-        private val BEFORE_END = 5.minutes
+        /** 短于 [FastestMediaAutoSelectUseCase] 保留结果的时间, 使播放期间总有可以使用的结果 */
+        private val REFRESH_INTERVAL = 15.minutes
     }
 }

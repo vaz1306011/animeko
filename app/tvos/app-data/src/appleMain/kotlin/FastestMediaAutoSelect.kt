@@ -252,9 +252,11 @@ class FastestMediaAutoSelectUseCase(
      * 按相同的规则为 [mediaSelector] 的剧集选择并准备资源, 但不写入选择. 之后为该剧集选源时直接使用.
      *
      * 只保留最近一次的结果. 优先的数据源无法播放时才尝试其他数据源, 以减少请求.
+     *
+     * @return 是否已经准备好资源. 没有可以播放的资源, 或这一轮播放已经结束时为 `false`
      */
-    suspend fun preload(session: MediaFetchSession, mediaSelector: MediaSelector) {
-        val (round, previous) = synchronized(lock) { currentRound?.let { it to it.previous?.channel } } ?: return
+    suspend fun preload(session: MediaFetchSession, mediaSelector: MediaSelector): Boolean {
+        val (round, previous) = synchronized(lock) { currentRound?.let { it to it.previous?.channel } } ?: return false
         val manual = getManualSource(session)
         val result = race(
             session, mediaSelector, getSettings().first(), manual, previous, preferredFirst = true,
@@ -265,15 +267,16 @@ class FastestMediaAutoSelectUseCase(
                 null
             }
         }
-        if (result !is MediaRace.Result.Won) return
+        if (result !is MediaRace.Result.Won) return false
         val preloaded = Preloaded(result.playback, Preference(manual, previous))
         val replaced = synchronized(lock) {
             if (currentRound === round) round.preloaded.also { round.preloaded = preloaded } else preloaded
         }
         replaced?.playback?.close()
-        if (replaced?.playback === result.playback) return
+        if (replaced?.playback === result.playback) return false
         logger.info { "Preloading: source=${result.playback.media.mediaSourceId}, media=${result.playback.media.mediaId}" }
         result.playback.preload()
+        return true
     }
 
     private suspend fun getManualSource(session: MediaFetchSession): SourceChannel? =
