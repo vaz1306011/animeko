@@ -253,6 +253,8 @@ class TvSubjectDetails(
     val nextEpisodeId: Int,
     /** 已看到最新一集或已看完, 播放 [nextEpisodeId] 只是重看时的状态, 例如 `周六更新`. 其他情况为 `null` */
     val caughtUpText: String?,
+    /** 没有可以播放的剧集时的原因, 例如 `周六开播`. 有时为 `null` */
+    val unplayableText: String?,
     /** 正在从服务器重新加载, 完成前其他属性仍为本机缓存的数据 */
     val isRefreshing: Boolean,
 )
@@ -493,6 +495,14 @@ private fun SubjectCollectionInfo.toTvSubjectDetails(
             .takeIf { it is ContinueWatchingStatus.Watched || it == ContinueWatchingStatus.Done }
             ?.takeIf { resumeEpisodeId == null && nextEpisodeId == progressInfo.nextEpisodeIdToPlay }
             ?.toProgressText(),
+        unplayableText = when {
+            nextEpisodeId != null -> null
+            episodes.isEmpty() && isRefreshing -> "正在加载剧集"
+            else -> progressInfo.continueWatchingStatus
+                .takeIf { it is ContinueWatchingStatus.NotOnAir }
+                ?.toProgressText()
+                ?: "暂无可播放的剧集"
+        },
         isRefreshing = isRefreshing,
     )
 }

@@ -15,6 +15,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -25,6 +26,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.runningReduce
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.launch
 import me.him188.ani.app.data.models.player.EpisodeHistory
 import me.him188.ani.app.data.models.preference.NsfwMode
@@ -57,6 +59,9 @@ class TvTopShelfObserver(
 ) {
     private val koin = application.koin
     private val scope: CoroutineScope = application.scope.childScope()
+
+    /** 只在主线程访问 */
+    private val subjects = mutableMapOf<Int, Flow<SubjectCollectionInfo?>>()
 
     init {
         scope.launch(Dispatchers.Main) {
@@ -107,8 +112,15 @@ class TvTopShelfObserver(
         }
     }
 
+    /**
+     * 保存条目会使候选的条目变化, 从而重新观察所有条目. 此时不能取消正在进行的加载, 否则只保存了条目而没有保存剧集.
+     */
+    private fun observeSubject(subjectId: Int): Flow<SubjectCollectionInfo?> = subjects.getOrPut(subjectId) {
+        loadSubject(subjectId).shareIn(scope, SharingStarted.WhileSubscribed(stopTimeoutMillis = 30_000), replay = 1)
+    }
+
     /** 加载失败或者 10 秒内没有加载完时先为 `null`, 不影响其他条目. */
-    private fun observeSubject(subjectId: Int): Flow<SubjectCollectionInfo?> = merge(
+    private fun loadSubject(subjectId: Int): Flow<SubjectCollectionInfo?> = merge(
         koin.get<SubjectCollectionRepository>().subjectCollectionFlow(subjectId)
             // 首次加载时先得到条目, 然后才有剧集
             .filter { it.episodes.isNotEmpty() }
