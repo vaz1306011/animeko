@@ -17,8 +17,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import me.him188.ani.app.data.models.danmaku.DanmakuRegexFilter
 import me.him188.ani.app.data.repository.player.DanmakuRegexFilterRepository
 import me.him188.ani.app.data.repository.user.SettingsRepository
@@ -140,10 +138,9 @@ class TvDanmakuSettings(
 
     fun isValidFilter(regex: String): Boolean = regex.isNotBlank() && runCatching { Regex(regex) }.isSuccess
 
-    /** 屏蔽匹配正则表达式 [regex] 的弹幕. 普通文字会屏蔽包含它的弹幕. */
-    fun addFilter(regex: String) {
-        if (!isValidFilter(regex)) return
-        write { filters.add(DanmakuRegexFilter(Uuid.random().toString(), "", regex)) }
+    /** 屏蔽匹配正则表达式 [regex] 的弹幕. 普通文字会屏蔽包含它的弹幕. 必须先用 [isValidFilter] 检查. */
+    fun addFilter(regex: String) = write {
+        filters.add(DanmakuRegexFilter(Uuid.random().toString(), "", regex))
     }
 
     fun setFilterEnabled(filter: TvDanmakuFilter, enabled: Boolean) = write {
@@ -157,13 +154,7 @@ class TvDanmakuSettings(
     fun close() = scope.cancel()
 
     private fun write(block: suspend () -> Unit) {
-        // 上游的 Settings.update 先读后写, 连续按键时需要逐个执行
-        writeScope.launch(Dispatchers.Main) { writeLock.withLock { block() } }
-    }
-
-    private companion object {
-        /** 设置页和播放界面可能同时存在 */
-        val writeLock = Mutex()
+        writeScope.launch(Dispatchers.Main) { block() }
     }
 }
 

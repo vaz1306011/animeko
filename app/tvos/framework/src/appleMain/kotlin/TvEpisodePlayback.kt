@@ -266,7 +266,7 @@ class TvEpisodePlayback(
     fun selectSpeed(speed: Float) {
         selectedSpeed.value = speed
         application.scope.launch(Dispatchers.Main) {
-            settings.updateVideoConfig { if (rememberPlaybackSpeed) copy(playbackSpeed = speed) else this }
+            settings.videoScaffoldConfig.update { if (rememberPlaybackSpeed) copy(playbackSpeed = speed) else this }
         }
     }
 
