@@ -568,24 +568,6 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
         var onTransportBarVisibilityChange: (Bool) -> Void = { _ in }
         var onReadyForDisplayChange: (Bool, AVPlayerViewController) -> Void = { _, _ in }
 
-        /// 播放时每次快进, 快退或拖动进度条都会调用.
-        ///
-        /// 播放中跳转时, 播放器会继续播放原来的内容, 直到目标位置加载完成. 暂停一瞬间可以使它立即停止, 并显示正在加载.
-        func playerViewController(
-            _ playerViewController: AVPlayerViewController,
-            timeToSeekAfterUserNavigatedFrom oldTime: CMTime,
-            to targetTime: CMTime
-        ) -> CMTime {
-            if let player = playerViewController.player, player.rate != 0 {
-                // 系统在返回后才跳转. 在此之前暂停时, 进度条会回到原来的位置
-                DispatchQueue.main.async {
-                    player.pause()
-                    player.play()
-                }
-            }
-            return targetTime
-        }
-
         func playerViewController(
             _ playerViewController: AVPlayerViewController,
             willTransitionToVisibilityOfTransportBar visible: Bool,
