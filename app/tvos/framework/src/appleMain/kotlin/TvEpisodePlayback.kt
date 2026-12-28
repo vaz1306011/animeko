@@ -40,6 +40,8 @@ import me.him188.ani.app.domain.episode.findNeighborEpisode
 import me.him188.ani.app.domain.foundation.LoadError
 import me.him188.ani.app.domain.media.fetch.MediaSourceFetchResult
 import me.him188.ani.app.domain.media.fetch.MediaSourceFetchState
+import me.him188.ani.app.domain.media.hls.SlowRead
+import me.him188.ani.app.domain.media.hls.SlowReadMonitor
 import me.him188.ani.app.domain.media.resolver.MediaResolver
 import me.him188.ani.app.domain.media.selector.FastestMediaAutoSelectUseCase
 import me.him188.ani.app.domain.media.selector.ManualSourceStore
@@ -132,6 +134,7 @@ class TvEpisodePlaybackState(
  * @param onState 剧集, 加载状态或可选资源变化时调用
  * @param onSpeed 倍速变化时调用, 参数为当前倍速和可以选择的倍速
  * @param onNextEpisode 下一集变化时调用, 参数为剧集 ID. 没有下一集或下一集还没有播出时为 `null`
+ * @param onSlowRead 播放器读取视频等待过久时调用, 参数为 [SlowRead.isOpeningPreviewPending]
  */
 class TvEpisodePlayback(
     private val application: TvApplication,
@@ -141,6 +144,7 @@ class TvEpisodePlayback(
     private val onState: (TvEpisodePlaybackState) -> Unit,
     onSpeed: (Float, List<Float>) -> Unit,
     onNextEpisode: (Int?) -> Unit,
+    onSlowRead: (Boolean) -> Unit,
 ) {
     private val koin = application.koin
     private val backgroundScope: CoroutineScope = application.scope.childScope()
@@ -196,6 +200,9 @@ class TvEpisodePlayback(
         }
         backgroundScope.launch(Dispatchers.Main) {
             player.mediampPlayer.state.collect { if (it.mediaStatus == MediaStatus.Opening) noPictureMediaId.value = null }
+        }
+        backgroundScope.launch(Dispatchers.Main) {
+            koin.get<SlowReadMonitor>().slowReads.collect { onSlowRead(it.isOpeningPreviewPending) }
         }
         backgroundScope.launch(Dispatchers.Main) { TvVolumeNormalizer(koin, player.mediampPlayer).run() }
         backgroundScope.launch(Dispatchers.Main) {

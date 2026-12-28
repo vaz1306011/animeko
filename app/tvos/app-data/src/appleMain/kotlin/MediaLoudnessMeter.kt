@@ -40,6 +40,7 @@ import kotlinx.io.IOException
 import me.him188.ani.app.domain.foundation.HttpClientProvider
 import me.him188.ani.app.domain.foundation.getForVideo
 import me.him188.ani.app.domain.foundation.videoHeaders
+import me.him188.ani.app.domain.media.hls.BACKGROUND_PRIORITY
 import me.him188.ani.app.domain.media.hls.hasM3u8Path
 import me.him188.ani.app.domain.media.hls.resolveHlsUri
 import me.him188.ani.utils.coroutines.IO_
@@ -93,6 +94,7 @@ class MediaLoudnessMeter(
         suspend fun get(uri: String, range: LongRange? = null): HttpResponse {
             val response = client.get(uri) {
                 videoHeaders(videoHeaders)
+                header("Priority", BACKGROUND_PRIORITY)
                 if (range != null) header(HttpHeaders.Range, "bytes=${range.first}-${range.last}")
             }
             if (!response.status.isSuccess()) throw IOException("Remote returned ${response.status} for $uri")

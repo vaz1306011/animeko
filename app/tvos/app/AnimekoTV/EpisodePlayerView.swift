@@ -31,7 +31,11 @@ final class EpisodePlayerModel {
     private(set) var isSkipPrompted = false { didSet { restartSkipTimeout() } }
     var isTransportBarVisible = false {
         // 缓冲时系统可能重复通知相同的值
-        didSet { if isTransportBarVisible != oldValue { restartSkipTimeout() } }
+        didSet {
+            guard isTransportBarVisible != oldValue else { return }
+            restartSkipTimeout()
+            restorePreviewIfNeeded()
+        }
     }
     /// 系统在显示播放控件时隐藏浮动按钮
     var isSkipPromptVisible: Bool { isSkipPrompted && !isTransportBarVisible }
@@ -60,7 +64,19 @@ final class EpisodePlayerModel {
     @ObservationIgnored
     private var artworkTask: Task<Void, Never>?
     @ObservationIgnored
-    private var status = TvPlaybackStatus.idle { didSet { restartNoPictureTimeout() } }
+    private var status = TvPlaybackStatus.idle {
+        didSet {
+            restartNoPictureTimeout()
+            restorePreviewIfNeeded()
+        }
+    }
+    /// 增加时重新连接系统播放界面与播放器, 以恢复拖动进度条时的预览
+    private(set) var previewRestoreCount = 0
+    /// 系统可能已经关闭了拖动进度条时的预览
+    @ObservationIgnored
+    private var needsPreviewRestore = false
+    @ObservationIgnored
+    private var previewRestoreTask: Task<Void, Never>?
     /// 当前的视频是否出现过画面
     @ObservationIgnored
     private var hasShownPicture = false
@@ -116,6 +132,34 @@ final class EpisodePlayerModel {
         }
     }
 
+    private func handleSlowRead(isOpeningPreviewPending: Bool) {
+        // 系统在打开视频时, 以及暂停后拖动进度条时读取预览画面. 其他时候等待的是播放的内容, 与预览无关
+        guard !needsPreviewRestore,
+              isOpeningPreviewPending || (status == .paused && isTransportBarVisible) else { return }
+        logger.notice("slow preview, opening: \(isOpeningPreviewPending)")
+        needsPreviewRestore = true
+        restorePreviewIfNeeded()
+    }
+
+    /// 系统读取一个预览画面超过 2 秒时, 会在这次播放中关闭预览. 重新连接播放器后才会再次显示
+    ///
+    /// 重新连接时画面会停顿片刻, 并且会收起控制栏和「简介」面板, 因此等到正在播放并且没有显示它们时进行.
+    private func restorePreviewIfNeeded() {
+        previewRestoreTask?.cancel()
+        previewRestoreTask = nil
+        guard needsPreviewRestore, status == .playing, !isTransportBarVisible else { return }
+        previewRestoreTask = Task { [weak self] in
+            // 等待系统的读取超时, 以及控制栏的动画结束
+            repeat {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled, let self, isVideoVisible, !isPictureHeld else { return }
+            } while self?.readyController?.isVideoFocused == false
+            guard let self else { return }
+            needsPreviewRestore = false
+            previewRestoreCount += 1
+        }
+    }
+
     func start(application: TvApplication, route: EpisodeRoute) {
         guard playback == nil else { return }
         self.application = application
@@ -145,6 +189,11 @@ final class EpisodePlayerModel {
             },
             onNextEpisode: { [weak self] episodeID in
                 MainActor.assumeIsolated { self?.nextEpisodeID = episodeID?.int32Value }
+            },
+            onSlowRead: { [weak self] isOpeningPreviewPending in
+                MainActor.assumeIsolated {
+                    self?.handleSlowRead(isOpeningPreviewPending: isOpeningPreviewPending.boolValue)
+                }
             }
         )
     }
@@ -160,6 +209,8 @@ final class EpisodePlayerModel {
         updateSkipSegment(nil)
         noPictureTimeout?.cancel()
         noPictureTimeout = nil
+        previewRestoreTask?.cancel()
+        previewRestoreTask = nil
         artworkTask?.cancel()
         artworkTask = nil
         artwork = nil
@@ -256,7 +307,10 @@ final class EpisodePlayerModel {
 
     private func update(_ snapshot: TvPlaybackSnapshot) {
         guard status != snapshot.status else { return }
-        if snapshot.status == .idle || snapshot.status == .opening { hasShownPicture = false }
+        if snapshot.status == .idle || snapshot.status == .opening {
+            hasShownPicture = false
+            needsPreviewRestore = false
+        }
         status = snapshot.status
         hasVideo = status != .idle
         danmakuView.isPlaying = status == .playing
@@ -409,6 +463,7 @@ struct EpisodePlayerView: View {
                     isVisible: model.isVideoVisible,
                     onReadyForDisplayChange: { model.updateReadyForDisplay($0, from: $1) },
                     onPictureHeldChange: { model.isPictureHeld = $0 },
+                    previewRestoreCount: model.previewRestoreCount,
                     danmakuView: model.danmakuView,
                     danmakuSettings: model.danmakuSettings,
                     danmakuCount: { model.danmakuCount },
@@ -532,6 +587,7 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
     let isVisible: Bool
     let onReadyForDisplayChange: (Bool, AVPlayerViewController) -> Void
     let onPictureHeldChange: (Bool) -> Void
+    let previewRestoreCount: Int
     let danmakuView: DanmakuHostView
     let danmakuSettings: DanmakuSettingsModel
     let danmakuCount: () -> Int32?
@@ -561,6 +617,7 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
     final class Coordinator: NSObject, @preconcurrency AVPlayerViewControllerDelegate {
         var readyObservation: NSKeyValueObservation?
         var pictureHolder: PictureHolder?
+        var previewRestoreCount = 0
         /// 设置菜单前为 `nil`
         var menuState: MenuState?
         /// 设置「简介」面板的按钮前为 `nil`
@@ -599,6 +656,7 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
             )
         }
         controller.delegate = context.coordinator
+        context.coordinator.previewRestoreCount = previewRestoreCount
         context.coordinator.onReadyForDisplayChange = onReadyForDisplayChange
         context.coordinator.readyObservation = controller.observe(\.isReadyForDisplay, options: .new) {
             [weak coordinator = context.coordinator] controller, _ in
@@ -630,6 +688,11 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
         controller.view.isUserInteractionEnabled = isVisible
         if controller.player !== player { controller.player = player }
         let coordinator = context.coordinator
+        if coordinator.previewRestoreCount != previewRestoreCount {
+            coordinator.previewRestoreCount = previewRestoreCount
+            // 更新界面时不能修改界面的状态
+            DispatchQueue.main.async { [weak coordinator] in coordinator?.pictureHolder?.reconnectPlayer() }
+        }
         // 剧集列表可能在播放开始后才加载完成
         let menuState = MenuState(
             speed: speed, speedOptions: speedOptions, canSelectEpisode: selectEpisode != nil
@@ -689,9 +752,9 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
     }
 }
 
-/// 进入后台时保留当前的画面, 返回后显示到视频重新准备好为止.
+/// 进入后台或重新连接播放器时保留当前的画面, 显示到视频重新准备好为止.
 ///
-/// 系统在 App 进入后台后释放视频的画面, 返回后需要重新解码, 期间没有画面.
+/// 系统在 App 进入后台后释放视频的画面, 返回后需要重新解码, 期间没有画面. 重新连接播放器时也是如此.
 @MainActor
 private final class PictureHolder: NSObject {
     private let controller: AVPlayerViewController
@@ -740,6 +803,16 @@ private final class PictureHolder: NSObject {
         ]
     }
 
+    /// 重新创建系统播放界面的进度条, 不影响播放
+    func reconnectPlayer() {
+        guard !isHeld, let player = controller.player else { return }
+        hold()
+        guard isHeld else { return }
+        logger.notice("reconnect player")
+        controller.player = nil
+        controller.player = player
+    }
+
     @objc
     private func releaseIfReady() {
         guard controller.isReadyForDisplay, UIApplication.shared.applicationState != .background else { return }
@@ -753,6 +826,15 @@ private final class PictureHolder: NSObject {
         imageView.isHidden = true
         imageView.image = nil
         isHeld = false
+    }
+}
+
+private extension AVPlayerViewController {
+    /// 没有显示控制栏, 「简介」面板和浮动按钮时, 焦点所在的视图铺满屏幕
+    var isVideoFocused: Bool {
+        guard let item = UIFocusSystem.focusSystem(for: view)?.focusedItem as? UIView,
+              item.isDescendant(of: view) else { return false }
+        return item.convert(item.bounds, to: view).contains(view.bounds)
     }
 }
 

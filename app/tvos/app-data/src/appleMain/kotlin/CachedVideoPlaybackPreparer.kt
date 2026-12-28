@@ -32,6 +32,7 @@ import kotlin.time.Duration.Companion.seconds
 class CachedVideoPlaybackPreparer(
     private val delegate: HlsPlaybackPreparer,
     private val httpClientProvider: HttpClientProvider,
+    private val slowReadMonitor: SlowReadMonitor,
 ) : HlsPlaybackPreparer {
     override suspend fun prepare(
         data: UriMediaData,
@@ -44,16 +45,19 @@ class CachedVideoPlaybackPreparer(
             uri.hasM3u8Path()
         ) return prepared
 
-        return prepareCached(prepared)
+        return prepareCached(prepared, startPositionHintMillis ?: 0)
     }
 
     /** 失败或不支持缓存时返回 [prepared]. */
-    private suspend fun prepareCached(prepared: HlsPlaybackPreparerResult): HlsPlaybackPreparerResult {
-        val cache = ParallelRangeCache(httpClientProvider, prepared.data.uri, prepared.data.headers)
+    private suspend fun prepareCached(
+        prepared: HlsPlaybackPreparerResult,
+        startPositionMillis: Long,
+    ): HlsPlaybackPreparerResult {
+        val cache = ParallelRangeCache(httpClientProvider, prepared.data.uri, prepared.data.headers, slowReadMonitor)
         var server: HlsProxyServer? = null
         val size: Long?
         try {
-            size = withTimeout(TIMEOUT) { cache.open() }
+            size = withTimeout(TIMEOUT) { cache.open(startPositionMillis) }
             if (size == null) {
                 cache.close()
                 return prepared
@@ -62,6 +66,8 @@ class CachedVideoPlaybackPreparer(
             if (withTimeoutOrNull(CHECK_TIMEOUT) { cache.isVideoDecodable() } == false) {
                 throw MediaSourceOpenException(OpenFailures.UNSUPPORTED_VIDEO_SOURCE, "No HEVC parameter sets in index")
             }
+            // 播放器打开视频后 2 秒内需要这个画面, 否则没有拖动进度条时的预览
+            withTimeoutOrNull(PREVIEW_TIMEOUT) { cache.awaitMiddlePreview() }
             server = PlatformHlsProxyServerFactory.create()
             server.start { request, sink -> serve(cache, size, request, sink) }
         } catch (e: Exception) {
@@ -82,7 +88,7 @@ class CachedVideoPlaybackPreparer(
             session = object : PreloadableSession {
                 override suspend fun preload(startPositionMillis: Long) {
                     // 还不知道时间对应的位置. 续播时只使用打开时已经下载的索引
-                    if (startPositionMillis == 0L) cache.read(0..<minOf(PRELOAD_SIZE, size)) { _, _, _ -> }
+                    if (startPositionMillis == 0L) cache.read(0..<minOf(PRELOAD_SIZE, size), isBackground = true) { _, _, _ -> }
                 }
 
                 override fun close() {
@@ -118,18 +124,23 @@ class CachedVideoPlaybackPreparer(
             "Connection: close",
         ).joinToString("\r\n", postfix = "\r\n\r\n")
         sink.write(header.encodeToByteArray())
-        cache.read(range) { bytes, offset, length -> sink.write(bytes, offset, length) }
+        val isBackground = request.headers["priority"] == BACKGROUND_PRIORITY
+        cache.read(range, isBackground) { bytes, offset, length -> sink.write(bytes, offset, length) }
     }
 
     private companion object {
         private val logger = logger<CachedVideoPlaybackPreparer>()
         private val TIMEOUT = 8.seconds
         private val CHECK_TIMEOUT = 3.seconds
+        private val PREVIEW_TIMEOUT = 1.5.seconds
 
-        /** 读取后 [ParallelRangeCache] 会继续下载之后的一段 */
+        /** 码率为 2 Mbps 时约 16 秒 */
         private const val PRELOAD_SIZE = 4L * 1024 * 1024
     }
 }
+
+/** `Priority` 请求头的值, 表示播放不依赖这个请求. 是 RFC 9218 中最低的优先级 */
+internal const val BACKGROUND_PRIORITY = "u=7"
 
 /** 解析 `bytes=1-2`, `bytes=1-` 或 `bytes=-2`. 无效或超出 [size] 时返回 `null`. */
 internal fun parseRange(header: String, size: Long): LongRange? {
