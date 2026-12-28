@@ -101,7 +101,7 @@ class TvSubjectCatalog(private val application: TvApplication) {
 
     /** Bangumi 热度排行 */
     fun trending(onUpdate: (TvSubjectPage) -> Unit): TvSubjectPager =
-        pager(onUpdate) { mode ->
+        pager("trending", onUpdate) { mode ->
             koin.get<TrendsRepository>().trendingRankingPager().map { page ->
                 page.map { it.subject.subjectInfo }.filter { it.isVisible(mode) }.map { it.toTvSubject() }
             }
@@ -109,7 +109,7 @@ class TvSubjectCatalog(private val application: TvApplication) {
 
     /** 收藏为在看的条目, 有新剧集可看的在前. 需要登录. */
     fun followed(onUpdate: (TvSubjectPage) -> Unit): TvSubjectPager =
-        pager(onUpdate) { mode ->
+        pager("followed", onUpdate) { mode ->
             koin.get<FollowedSubjectsRepository>().followedSubjectsPager().map { page ->
                 page.filter { it.subjectInfo.isVisible(mode) }.map {
                     it.subjectInfo.toTvSubject(it.subjectProgressInfo.continueWatchingStatus.toProgressText())
@@ -119,7 +119,7 @@ class TvSubjectCatalog(private val application: TvApplication) {
 
     /** 用户收藏的条目, 最近更新的在前. 需要登录. */
     fun collection(type: TvCollectionType, onUpdate: (TvSubjectPage) -> Unit): TvSubjectPager =
-        pager(onUpdate) { mode ->
+        pager("collection $type", onUpdate) { mode ->
             val query = CollectionsFilterQuery(type.toUnified())
             koin.get<SubjectCollectionRepository>().subjectCollectionsPager(query).map { page ->
                 page.map { it.subjectInfo }.filter { it.isVisible(mode) }.map { it.toTvSubject() }
@@ -127,7 +127,7 @@ class TvSubjectCatalog(private val application: TvApplication) {
         }
 
     fun search(keywords: String, onUpdate: (TvSubjectPage) -> Unit): TvSubjectPager =
-        pager(onUpdate) { mode ->
+        pager("search", onUpdate) { mode ->
             val query = SubjectSearchQuery(keywords).normalized().withNsfwFilter(mode)
             koin.get<SubjectSearchRepository>().searchSubjects(query).map { page ->
                 page.map { it.subjectInfo }.filter { it.isVisible(mode) }.map { it.toTvSubject() }
@@ -136,9 +136,10 @@ class TvSubjectCatalog(private val application: TvApplication) {
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private fun pager(
+        name: String,
         onUpdate: (TvSubjectPage) -> Unit,
         pages: (NsfwMode) -> Flow<PagingData<TvSubject>>,
-    ) = TvSubjectPager(application, nsfwMode.flatMapLatest { pages(it) }, onUpdate)
+    ) = TvSubjectPager(application, name, nsfwMode.flatMapLatest { pages(it) }, onUpdate)
 
     /** 界面没有模糊封面的功能, 因此只在用户选择直接显示时才列出 NSFW 条目. */
     private fun SubjectInfo.isVisible(mode: NsfwMode) = !nsfw || mode == NsfwMode.DISPLAY
