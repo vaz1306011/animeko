@@ -50,6 +50,7 @@ class TvPlaybackHistoryObserver(
 ) {
     private val histories = application.koin.get<EpisodePlayHistoryRepository>()
     private val collections = application.koin.get<SubjectCollectionRepository>()
+    private val cache = TvSubjectCache(application.koin.get())
     private val scope: CoroutineScope = application.scope.childScope()
 
     private val subjects = MutableStateFlow(emptyMap<Int, SubjectCollectionInfo>())
@@ -76,9 +77,12 @@ class TvPlaybackHistoryObserver(
         if (subjectId in subjects.value || !loadingSubjectIds.add(subjectId)) return
         scope.launch(Dispatchers.Main) {
             try {
-                val subject = withTimeout(10.seconds) {
+                val subject = withTimeout(LOAD_TIMEOUT) {
+                    // 之前的加载可能在保存剧集前取消, 例如超时或离开了页面
+                    val refetch = launch { cache.refetchMissingEpisodes(subjectId) }
                     // 首次加载时先得到条目, 然后才有剧集
                     collections.subjectCollectionFlow(subjectId).first { it.episodes.isNotEmpty() }
+                        .also { refetch.cancel() }
                 }
                 subjects.update { it + (subjectId to subject) }
             } catch (e: Exception) {
@@ -113,5 +117,8 @@ class TvPlaybackHistoryObserver(
 
     private companion object {
         val logger = logger<TvPlaybackHistoryObserver>()
+
+        /** 网络较慢时也需要能够完成, 否则每次都会从头加载 */
+        val LOAD_TIMEOUT = 30.seconds
     }
 }

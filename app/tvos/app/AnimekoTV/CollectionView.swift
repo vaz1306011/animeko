@@ -59,7 +59,7 @@ final class CollectionModel {
         }
     }
 
-    func loadMore() { pager?.loadMore() }
+    func onItemShown(_ subjectID: Int32) { pager?.onItemShown(subjectId: subjectID) }
 
     func retry() { pager?.retry() }
 }
@@ -84,7 +84,7 @@ struct CollectionView: View {
                     if let page = model.page, page.hasNoResults {
                         Text("没有\(model.type.label)的条目").foregroundStyle(.secondary).padding(40)
                     } else {
-                        SubjectGrid(page: model.page, loadMore: model.loadMore, retry: model.retry)
+                        SubjectGrid(page: model.page, onItemShown: model.onItemShown, retry: model.retry)
                     }
                 }
                 .padding(.vertical, 40)

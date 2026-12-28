@@ -41,6 +41,7 @@ import me.him188.ani.utils.io.SystemPath
 import me.him188.ani.utils.io.createDirectories
 import me.him188.ani.utils.io.deleteRecursively
 import me.him188.ani.utils.io.exists
+import me.him188.ani.utils.io.list
 import me.him188.ani.utils.io.moveTo
 import me.him188.ani.utils.io.name
 import me.him188.ani.utils.io.readText
@@ -60,6 +61,7 @@ import org.koin.dsl.module
  *   current-account      当前账号的 ID
  *   accounts.json        已添加的账号
  *   accounts/<ID>/       账号独有: 登录状态, 数据库 (收藏, 观看进度, 搜索历史等), 选源偏好
+ *   removed-accounts/    已移除, 但还没有删除完的账号
  * ```
  *
  * 目录 ID 只使用一次: 移除账号后, 同一用户再次登录会使用新的目录.
@@ -77,6 +79,8 @@ internal class TvAccountStorage(
     private val currentAccountFile = dataDir.resolve("current-account")
 
     private val accountsFile = dataDir.resolve("accounts.json")
+    private val accountsDir = dataDir.resolve("accounts")
+    private val removedAccountsDir = dataDir.resolve("removed-accounts")
 
     // 同一个文件在进程内只能有一个 DataStore, 切换回之前的账号时必须使用原来的实例
     private val accountStores = mutableMapOf<String, PlatformDataStoreManager>()
@@ -96,30 +100,61 @@ internal class TvAccountStorage(
     /** 已添加的账号, 按添加顺序. 总是包含当前账号. */
     val accounts: List<TvSavedAccount>
         get() {
-            val saved = readAccounts()
-            val currentId = currentAccountId
-            return if (saved.any { it.id == currentId }) saved else saved + TvSavedAccount(currentId)
+            val saved = try {
+                readAccounts()
+            } catch (e: Exception) {
+                logger.warn(e) { "Failed to read saved accounts" }
+                findAccountDirs()
+            }
+            return saved.withCurrent()
         }
 
-    /** 添加账号, 或更新 ID 相同的账号. */
-    fun saveAccount(account: TvSavedAccount) {
-        val accounts = accounts
-        writeAccounts(
-            if (accounts.any { it.id == account.id }) {
-                accounts.map { if (it.id == account.id) account else it }
-            } else {
-                accounts + account
-            },
-        )
+    private fun List<TvSavedAccount>.withCurrent(): List<TvSavedAccount> {
+        val currentId = currentAccountId
+        return if (any { it.id == currentId }) this else this + TvSavedAccount(currentId)
     }
 
-    /** 删除账号的所有数据. 不能删除正在使用的账号. */
+    /** 添加账号, 或更新 ID 相同的账号. */
+    fun saveAccount(account: TvSavedAccount) = updateAccounts { accounts ->
+        if (accounts.any { it.id == account.id }) {
+            accounts.map { if (it.id == account.id) account else it }
+        } else {
+            accounts + account
+        }
+    }
+
+    /** 无法读取之前的内容时不写入, 否则会丢失其他账号. */
+    private fun updateAccounts(transform: (List<TvSavedAccount>) -> List<TvSavedAccount>) {
+        val saved = try {
+            readAccounts()
+        } catch (e: Exception) {
+            logger.warn(e) { "Failed to read saved accounts, keeping the file unchanged" }
+            return
+        }
+        writeAccounts(transform(saved.withCurrent()))
+    }
+
+    /** 删除账号的所有数据. 不能删除正在使用的账号. 没有删除完的文件由 [deleteRemovedAccounts] 删除. */
     fun deleteAccount(accountId: String) {
-        writeAccounts(accounts.filter { it.id != accountId })
+        updateAccounts { accounts -> accounts.filter { it.id != accountId } }
         accountStores.remove(accountId)
         openedDatabases.remove(accountId)
         val dir = accountDir(accountId)
-        if (dir.exists()) dir.deleteRecursively()
+        if (dir.exists()) {
+            // 停止后仍在运行的服务可能会写入文件, 使删除中途失败. 先移走整个目录, 使它不再是账号的数据
+            removedAccountsDir.createDirectories()
+            dir.moveTo(removedAccountsDir.resolve(accountId))
+        }
+        deleteRemovedAccounts()
+    }
+
+    /** 删除已移除的账号留下的文件. 启动时调用, 以完成上次没有完成的删除. */
+    fun deleteRemovedAccounts() {
+        try {
+            if (removedAccountsDir.exists()) removedAccountsDir.deleteRecursively()
+        } catch (e: Exception) {
+            logger.warn(e) { "Failed to delete removed accounts" }
+        }
     }
 
     fun newAccountId(): String = Uuid.random().toString()
@@ -130,13 +165,19 @@ internal class TvAccountStorage(
     private fun accountDir(accountId: String): SystemPath {
         // 空的 ID 会指向所有账号的目录
         require(accountId.isNotEmpty()) { "Account id must not be empty" }
-        return dataDir.resolve("accounts").resolve(accountId)
+        return accountsDir.resolve(accountId)
     }
 
+    /** 没有名称等信息, 切换到账号并加载用户信息后会重新保存. */
+    private fun findAccountDirs(): List<TvSavedAccount> =
+        if (accountsDir.exists()) accountsDir.list().map { it.name }.sorted().map { TvSavedAccount(it) } else emptyList()
+
+    /** 内容无效时从各账号的目录重建. 无法读取文件时抛出异常. */
     private fun readAccounts(): List<TvSavedAccount> {
         if (!accountsFile.exists()) return emptyList()
+        val text = accountsFile.readText()
         return try {
-            Json.parseToJsonElement(accountsFile.readText()).jsonArray.map { element ->
+            Json.parseToJsonElement(text).jsonArray.map { element ->
                 val fields = element.jsonObject
                 fun string(name: String) = fields[name]?.jsonPrimitive?.contentOrNull
                 TvSavedAccount(
@@ -147,8 +188,8 @@ internal class TvAccountStorage(
                 )
             }
         } catch (e: Exception) {
-            logger<TvAccountStorage>().warn(e) { "Failed to read saved accounts" }
-            emptyList()
+            logger.warn(e) { "Saved accounts are invalid" }
+            findAccountDirs()
         }
     }
 
@@ -183,6 +224,7 @@ internal class TvAccountStorage(
 
     private companion object {
         const val GUEST_ACCOUNT_ID = "guest"
+        val logger = logger<TvAccountStorage>()
     }
 }
 

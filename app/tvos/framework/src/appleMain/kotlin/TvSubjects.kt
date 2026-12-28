@@ -9,7 +9,6 @@
 
 package me.him188.ani.tvos
 
-import androidx.paging.PagingConfig
 import androidx.paging.PagingData
 import androidx.paging.filter
 import androidx.paging.map
@@ -119,13 +118,16 @@ class TvSubjectCatalog(private val application: TvApplication) {
         }
 
     /** 用户收藏的条目, 最近更新的在前. 需要登录. */
-    fun collection(type: TvCollectionType, onUpdate: (TvSubjectPage) -> Unit): TvSubjectPager =
-        pager("collection $type", onUpdate) { mode ->
-            val query = CollectionsFilterQuery(type.toUnified())
-            koin.get<SubjectCollectionRepository>().subjectCollectionsPager(query, CollectionPagingConfig).map { page ->
+    fun collection(type: TvCollectionType, onUpdate: (TvSubjectPage) -> Unit): TvSubjectPager {
+        val window = SubjectPagingWindow()
+        val collections = koin.get<SubjectCollectionRepository>()
+        val query = CollectionsFilterQuery(type.toUnified())
+        return pager("collection $type", onUpdate, window) { mode ->
+            window.pages { config -> collections.subjectCollectionsPager(query, config) }.map { page ->
                 page.map { it.subjectInfo }.filter { it.isVisible(mode) }.map { it.toTvSubject() }
             }
         }
+    }
 
     fun search(keywords: String, onUpdate: (TvSubjectPage) -> Unit): TvSubjectPager =
         pager("search", onUpdate) { mode ->
@@ -139,18 +141,13 @@ class TvSubjectCatalog(private val application: TvApplication) {
     private fun pager(
         name: String,
         onUpdate: (TvSubjectPage) -> Unit,
+        window: SubjectPagingWindow? = null,
         pages: (NsfwMode) -> Flow<PagingData<TvSubject>>,
-    ) = TvSubjectPager(application, name, nsfwMode.flatMapLatest { pages(it) }, onUpdate)
+    ) = TvSubjectPager(application.scope, name, nsfwMode.flatMapLatest { pages(it) }, window, onUpdate)
 
     /** 界面没有模糊封面的功能, 因此只在用户选择直接显示时才列出 NSFW 条目. */
     private fun SubjectInfo.isVisible(mode: NsfwMode) = !nsfw || mode == NsfwMode.DISPLAY
 }
-
-/**
- * 数据库变化时, 例如保存每一页后, 分页器只重新读取当前位置附近的 [PagingConfig.initialLoadSize] 个条目, 其余的变为占位符.
- * 列表不显示占位符, 向上滚动时会缺少前面的条目, 因此每次都读取全部条目. 从服务器加载时每页仍为 [PagingConfig.pageSize] 个.
- */
-private val CollectionPagingConfig = PagingConfig(pageSize = 30, prefetchDistance = 30, initialLoadSize = 10_000)
 
 internal val SettingsRepository.nsfwModeFlow: Flow<NsfwMode>
     get() = uiSettings.flow.map { it.searchSettings.nsfwMode }.distinctUntilChanged()
@@ -267,6 +264,35 @@ class TvSubjectDetails(
     val isRefreshing: Boolean,
 )
 
+/** 使单个条目的缓存过期. 上游的 [SubjectCollectionRepository.invalidateAllCaches] 会使所有条目和收藏列表一起过期. */
+internal class TvSubjectCache(database: AniDatabase) {
+    private val subjectDao = database.subjectCollection()
+    private val episodeDao = database.episodeCollection()
+
+    /** 正在观察此条目的 [SubjectCollectionRepository.subjectCollectionFlow] 会从服务器重新加载. 没有缓存时不做任何事. */
+    suspend fun invalidate(subjectId: Int) {
+        val subject = subjectDao.getById(subjectId) ?: return
+        subjectDao.upsert(subject.copy(lastFetched = 0))
+    }
+
+    /**
+     * 缓存中有条目但没有剧集时, 使条目过期. 没有缓存时等待加载条目. 每次加载最多调用一次, 因为条目可能真的没有剧集.
+     *
+     * 上游先保存条目再保存剧集, 不在同一个事务中. 如果在两者之间取消, 例如离开了收藏页, 条目在缓存过期前会一直没有剧集.
+     */
+    suspend fun refetchMissingEpisodes(subjectId: Int) {
+        subjectDao.findById(subjectId).filterNotNull().first()
+        delay(500.milliseconds) // 条目可能刚刚保存, 等待保存剧集
+        if (episodeDao.listIdBySubjectId(subjectId).first().isNotEmpty()) return
+        logger.warn { "Subject $subjectId is cached without episodes, refetching" }
+        invalidate(subjectId)
+    }
+
+    private companion object {
+        private val logger = logger<TvSubjectCache>()
+    }
+}
+
 /**
  * 加载并观察条目详情, 观看进度. 不再使用时必须 [close]. 回调在主线程执行.
  *
@@ -285,6 +311,7 @@ class TvSubjectDetailsLoader(
     private val histories = koin.get<EpisodePlayHistoryRepository>()
     private val subjectDao = koin.get<AniDatabase>().subjectCollection()
     private val episodeDao = koin.get<AniDatabase>().episodeCollection()
+    private val cache = TvSubjectCache(koin.get())
     private val scope: CoroutineScope = application.scope.childScope() + Dispatchers.Main
     private var loadJob: Job? = null
 
@@ -306,11 +333,11 @@ class TvSubjectDetailsLoader(
         loadJob?.cancel()
         loadJob = scope.launch {
             launch { loadRelatedSubjects() }
-            launch { refetchMissingEpisodes() }
+            launch { cache.refetchMissingEpisodes(subjectId) }
             var cached: SubjectCollectionInfo? = null
             try {
-                // 缓存过期后, observeDetails 会从服务器重新加载. 上游只能使所有条目一起过期.
-                if (invalidateCache) collections.invalidateAllCaches()
+                // 缓存过期后, observeDetails 会从服务器重新加载
+                if (invalidateCache) cache.invalidate(subjectId)
                 coroutineScope {
                     launch { failWhenNotFetched() }
                     observeDetails(collections.subjectCollectionFlow(subjectId).onEach { cached = it })
@@ -334,20 +361,6 @@ class TvSubjectDetailsLoader(
             delay(FETCH_TIMEOUT)
             throw NoSuchElementException("Subject $subjectId is not available from server")
         }
-    }
-
-    /**
-     * 缓存中有条目但没有剧集时, 使条目过期, 让 [observeDetails] 从服务器重新加载. 每次加载最多一次, 因为条目可能真的没有剧集.
-     *
-     * 上游先保存条目再保存剧集, 不在同一个事务中. 如果在两者之间取消, 例如离开了收藏页, 条目在缓存过期前会一直没有剧集.
-     */
-    private suspend fun refetchMissingEpisodes() {
-        subjectDao.findById(subjectId).filterNotNull().first()
-        delay(500.milliseconds) // 条目可能刚刚保存, 等待保存剧集
-        if (episodeDao.listIdBySubjectId(subjectId).first().isNotEmpty()) return
-        val subject = subjectDao.getById(subjectId) ?: return
-        logger.warn { "Subject $subjectId is cached without episodes, refetching" }
-        subjectDao.upsert(subject.copy(lastFetched = 0))
     }
 
     /** 关联条目不影响播放, 因此加载失败时不提示. */

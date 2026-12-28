@@ -48,7 +48,7 @@ final class SearchModel {
         }
     }
 
-    func loadMore() { pager?.loadMore() }
+    func onItemShown(_ subjectID: Int32) { pager?.onItemShown(subjectId: subjectID) }
 
     func retry() { pager?.retry() }
 
@@ -100,7 +100,7 @@ struct SearchView: View {
                 if page.hasNoResults {
                     Text("没有找到相关条目").foregroundStyle(.secondary).padding(40)
                 } else {
-                    SubjectGrid(page: page, loadMore: model.loadMore, retry: model.retry)
+                    SubjectGrid(page: page, onItemShown: model.onItemShown, retry: model.retry)
                         .padding(.vertical, 40)
                 }
             }

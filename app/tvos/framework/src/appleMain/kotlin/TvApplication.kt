@@ -123,6 +123,7 @@ fun startTvApplication(): TvApplication {
     )
     val deviceContext = storage.deviceContext
     IosLoggingConfigurator.configure(deviceContext.files.logsDir.path, SystemFileSystem)
+    storage.deleteRemovedAccounts()
     return startTvApplication(storage)
 }
 

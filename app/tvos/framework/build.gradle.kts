@@ -25,4 +25,8 @@ kotlin {
     sourceSets.commonMain.dependencies {
         implementation(project(":application"))
     }
+    sourceSets.commonTest.dependencies {
+        implementation(kotlin("test"))
+        implementation(libs.kotlinx.coroutines.test)
+    }
 }

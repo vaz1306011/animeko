@@ -113,9 +113,18 @@ class TvAccountSwitcher {
             val storage = application.storage
             val next = storage.accounts.firstOrNull { it.id != application.accountId }
             storage.currentAccountId = next?.id ?: storage.newAccountId()
-            storage.deleteAccount(application.accountId)
+            try {
+                storage.deleteAccount(application.accountId)
+            } catch (e: Exception) {
+                // 已经切换到其他账号, 仍需要启动它
+                logger.warn(e) { "Failed to delete account" }
+            }
             onStarted(startTvApplication(storage))
         }
+    }
+
+    private companion object {
+        private val logger = logger<TvAccountSwitcher>()
     }
 }
 
