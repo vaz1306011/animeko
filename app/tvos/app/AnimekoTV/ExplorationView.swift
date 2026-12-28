@@ -60,7 +60,7 @@ final class ExplorationModel {
         }
     }
 
-    func loadMoreTrending() { trendingPager?.loadMore() }
+    func onTrendingItemShown(_ subjectID: Int32) { trendingPager?.onItemShown(subjectId: subjectID) }
 
     func retryTrending() { trendingPager?.retry() }
 }
@@ -79,7 +79,7 @@ struct ExplorationView: View {
                 }
                 VStack(alignment: .leading, spacing: 32) {
                     Text("热门").font(.title3).bold()
-                    SubjectGrid(page: model.trending, loadMore: model.loadMoreTrending, retry: model.retryTrending)
+                    SubjectGrid(page: model.trending, onItemShown: model.onTrendingItemShown, retry: model.retryTrending)
                 }
             }
             .padding(.vertical, 40)

@@ -62,7 +62,7 @@ struct DanmakuMatchView: View {
                             Image(systemName: "chevron.forward").foregroundStyle(.secondary)
                         }
                     }
-                    .onAppear { if subject.id == page.items.last?.id { search.loadMore() } }
+                    .onAppear { search.onItemShown(subject.id) }
                 }
                 if page.hasNoResults {
                     Text("没有找到相关条目").foregroundStyle(.secondary)

@@ -9,7 +9,6 @@
 
 package me.him188.ani.tvos
 
-import androidx.paging.PagingConfig
 import androidx.paging.PagingData
 import androidx.paging.filter
 import androidx.paging.map
@@ -119,13 +118,16 @@ class TvSubjectCatalog(private val application: TvApplication) {
         }
 
     /** 用户收藏的条目, 最近更新的在前. 需要登录. */
-    fun collection(type: TvCollectionType, onUpdate: (TvSubjectPage) -> Unit): TvSubjectPager =
-        pager("collection $type", onUpdate) { mode ->
-            val query = CollectionsFilterQuery(type.toUnified())
-            koin.get<SubjectCollectionRepository>().subjectCollectionsPager(query, CollectionPagingConfig).map { page ->
+    fun collection(type: TvCollectionType, onUpdate: (TvSubjectPage) -> Unit): TvSubjectPager {
+        val window = SubjectPagingWindow()
+        val collections = koin.get<SubjectCollectionRepository>()
+        val query = CollectionsFilterQuery(type.toUnified())
+        return pager("collection $type", onUpdate, window) { mode ->
+            window.pages { config -> collections.subjectCollectionsPager(query, config) }.map { page ->
                 page.map { it.subjectInfo }.filter { it.isVisible(mode) }.map { it.toTvSubject() }
             }
         }
+    }
 
     fun search(keywords: String, onUpdate: (TvSubjectPage) -> Unit): TvSubjectPager =
         pager("search", onUpdate) { mode ->
@@ -139,18 +141,13 @@ class TvSubjectCatalog(private val application: TvApplication) {
     private fun pager(
         name: String,
         onUpdate: (TvSubjectPage) -> Unit,
+        window: SubjectPagingWindow? = null,
         pages: (NsfwMode) -> Flow<PagingData<TvSubject>>,
-    ) = TvSubjectPager(application, name, nsfwMode.flatMapLatest { pages(it) }, onUpdate)
+    ) = TvSubjectPager(application.scope, name, nsfwMode.flatMapLatest { pages(it) }, window, onUpdate)
 
     /** 界面没有模糊封面的功能, 因此只在用户选择直接显示时才列出 NSFW 条目. */
     private fun SubjectInfo.isVisible(mode: NsfwMode) = !nsfw || mode == NsfwMode.DISPLAY
 }
-
-/**
- * 数据库变化时, 例如保存每一页后, 分页器只重新读取当前位置附近的 [PagingConfig.initialLoadSize] 个条目, 其余的变为占位符.
- * 列表不显示占位符, 向上滚动时会缺少前面的条目, 因此每次都读取全部条目. 从服务器加载时每页仍为 [PagingConfig.pageSize] 个.
- */
-private val CollectionPagingConfig = PagingConfig(pageSize = 30, prefetchDistance = 30, initialLoadSize = 10_000)
 
 internal val SettingsRepository.nsfwModeFlow: Flow<NsfwMode>
     get() = uiSettings.flow.map { it.searchSettings.nsfwMode }.distinctUntilChanged()

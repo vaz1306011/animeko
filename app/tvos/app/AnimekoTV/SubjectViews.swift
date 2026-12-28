@@ -176,7 +176,8 @@ struct SubjectRow<Content: View>: View {
 /// 自动加载下一页的条目网格.
 struct SubjectGrid: View {
     let page: TvSubjectPage?
-    let loadMore: () -> Void
+    /// 条目显示时以它的 ID 调用, 见 `TvSubjectPager.onItemShown`
+    let onItemShown: (Int32) -> Void
     let retry: () -> Void
 
     private let columns = [GridItem(.adaptive(minimum: SubjectCard.width), spacing: 48, alignment: .top)]
@@ -187,9 +188,7 @@ struct SubjectGrid: View {
             LazyVGrid(columns: columns, spacing: 48) {
                 ForEach(items, id: \.id) { subject in
                     SubjectCard(subject: subject)
-                        .onAppear {
-                            if subject.id == items.last?.id { loadMore() }
-                        }
+                        .onAppear { onItemShown(subject.id) }
                 }
             }
             LoadStatusView(isLoading: page?.isLoading ?? true, error: page?.error, retry: retry)

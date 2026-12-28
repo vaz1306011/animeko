@@ -11,17 +11,22 @@ package me.him188.ani.tvos
 
 import androidx.paging.CombinedLoadStates
 import androidx.paging.LoadState
+import androidx.paging.PagingConfig
 import androidx.paging.PagingData
 import androidx.paging.PagingDataEvent
 import androidx.paging.PagingDataPresenter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
 import me.him188.ani.app.domain.foundation.LoadError
@@ -53,7 +58,7 @@ class TvSubjectPage(
     /** 目前已经加载的全部条目 */
     val items: List<TvSubject>,
     val isLoading: Boolean,
-    /** 正在从第一页重新加载, 完成前 [items] 仍为之前的条目 */
+    /** 正在从第一页重新加载, 重新加载到之前显示的位置前 [items] 仍为之前的条目 */
     val isRefreshing: Boolean,
     val error: TvLoadError?,
 )
@@ -113,29 +118,78 @@ private class SubjectLoadLog(private val name: String, private val scope: Corout
 }
 
 /**
+ * 数据库中的列表需要读取的数量, 总是从第一个条目开始.
+ *
+ * 数据库变化时, 例如保存每一页后, 分页器只重新读取 [PagingConfig.initialLoadSize] 个条目, 其余的变为占位符. 列表不显示占位符,
+ * 因此这个数量必须包含所有显示过的条目, 否则向上滚动时会缺少前面的条目.
+ *
+ * 也不能总是读取全部条目: 数据库中的条目都已经读取时, 分页器会立即从服务器加载下一页, 直到加载完整个列表.
+ */
+internal class SubjectPagingWindow {
+    private val size = MutableStateFlow(INITIAL_SIZE)
+
+    /** 使用 [createPager] 创建分页器. 数量增加时重新创建, 已经保存到数据库的条目不会再次请求. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun <T : Any> pages(createPager: (PagingConfig) -> Flow<PagingData<T>>): Flow<PagingData<T>> =
+        size.flatMapLatest {
+            createPager(PagingConfig(PAGE_SIZE, prefetchDistance = PAGE_SIZE, initialLoadSize = it))
+        }
+
+    fun grow() {
+        size.value += STEP
+    }
+
+    private companion object {
+        private const val PAGE_SIZE = 30
+        private const val INITIAL_SIZE = 90
+        private const val STEP = 60
+    }
+}
+
+/**
  * 分页加载的条目列表. 不再使用时必须 [close].
  *
  * 必须在主线程使用, 回调也在主线程执行.
+ *
+ * @param window [pages] 由数据库提供时, 从第一个条目开始读取的数量. 接近末尾时增加, 见 [SubjectPagingWindow]
  */
 class TvSubjectPager internal constructor(
-    application: TvApplication,
+    parentScope: CoroutineScope,
     name: String,
     private val pages: Flow<PagingData<TvSubject>>,
+    private val window: SubjectPagingWindow? = null,
     private val onUpdate: (TvSubjectPage) -> Unit,
 ) {
-    private val scope: CoroutineScope = application.scope.childScope() + Dispatchers.Main
+    private val scope: CoroutineScope = parentScope.childScope() + Dispatchers.Main
     private val loadLog = SubjectLoadLog(name, scope)
 
     private val presenter = object : PagingDataPresenter<TvSubject>(Dispatchers.Main) {
-        override suspend fun presentPagingDataEvent(event: PagingDataEvent<TvSubject>) = notifyUpdate()
+        override suspend fun presentPagingDataEvent(event: PagingDataEvent<TvSubject>) {}
     }
 
     private var items: List<TvSubject> = emptyList()
+
+    /** [window] 增加后还没有得到新的条目. 同一行的条目会同时显示, 只需要增加一次 */
+    private var isWindowGrowing = false
+
+    /** 最近显示的条目在 [items] 中的位置 */
+    private var shownIndex = 0
+
+    /** 从第一页重新加载后, 至少加载到这个数量才替换 [items], 使正在显示的条目不会消失. 不需要等待时为 0 */
+    private var minReloadedCount = 0
+
+    /** 刷新后等待数据库的变化, 见 [REFRESH_SETTLE_TIME] */
+    private var settleJob: Job? = null
 
     /** [pages] 自身的错误, 此时已经停止收集. 分页加载的错误由 [presenter] 提供 */
     private var pagesError: TvLoadError? = null
 
     init {
+        // 此时加载状态也已经更新
+        presenter.addOnPagesUpdatedListener {
+            isWindowGrowing = false
+            notifyUpdate()
+        }
         collectPages()
         scope.launch { presenter.loadStateFlow.filterNotNull().collect { notifyUpdate() } }
     }
@@ -158,9 +212,25 @@ class TvSubjectPager internal constructor(
         }
     }
 
+    /** 条目显示在屏幕上时调用. 接近末尾时加载下一页 */
+    fun onItemShown(subjectId: Int) {
+        val index = items.indexOfFirst { it.id == subjectId }
+        if (index == -1) return
+        shownIndex = index
+        if (index + PREFETCH_DISTANCE >= items.size) loadMore()
+    }
+
     /** 列表即将滚动到末尾时调用 */
     fun loadMore() {
-        if (presenter.size > 0) presenter[presenter.size - 1]
+        if (window == null) {
+            if (presenter.size > 0) presenter[presenter.size - 1]
+            return
+        }
+        val states = presenter.loadStateFlow.value ?: return
+        // 还没有读取到 window 的数量时, 分页器会自动从服务器加载
+        if (isWindowGrowing || states.isReloading() || states.source.append.endOfPaginationReached) return
+        isWindowGrowing = true
+        window.grow()
     }
 
     fun retry() = if (pagesError != null) restart() else presenter.retry()
@@ -181,17 +251,45 @@ class TvSubjectPager internal constructor(
         val states = presenter.loadStateFlow.value
         val error = pagesError
         val isReloading = error == null && states?.isReloading() == true
+        val isRefreshing = error == null && states?.isRefreshing() == true
+        val pageError = error ?: states?.firstError()?.let(TvLoadError::from)
         // 服务器翻页时排序可能变化, 同一条目会出现两次
         val loadedItems = presenter.snapshot().items.distinctBy { it.id }
-        // 收藏刷新时会先清空数据库再写入, 期间保留之前的条目, 避免界面失去焦点
-        if (loadedItems.isNotEmpty() || !isReloading) items = loadedItems
-        val isRefreshing = error == null && states?.isRefreshing() == true
+
+        if (isRefreshing) minReloadedCount = minOf(shownIndex + 1 + RELOAD_MARGIN, items.size)
+        val canLoadMore = isReloading || states != null && when (window) {
+            null -> !states.append.endOfPaginationReached
+            // 数据库中的条目比 window 多时, 分页器不再自动加载
+            else -> states.source.append.endOfPaginationReached && !states.append.endOfPaginationReached
+        }
+        // 刷新后只有第一页. 继续加载到正在显示的位置, 期间保留之前的条目, 避免界面失去焦点
+        val isCatchingUp = loadedItems.size < minReloadedCount && canLoadMore
+        // 收藏刷新时会先清空数据库再写入, 期间同样保留之前的条目
+        if (!isCatchingUp && (loadedItems.isNotEmpty() || !isReloading)) {
+            items = loadedItems
+        }
+        // 正在收集数据时不能请求下一页
+        if (isCatchingUp && window == null && !isReloading && pageError == null) scope.launch { loadMore() }
+
+        if (isReloading || isCatchingUp) {
+            settleJob?.cancel()
+            settleJob = null
+        } else if (pageError != null) {
+            minReloadedCount = 0
+        } else if (minReloadedCount > 0 && settleJob == null) {
+            settleJob = scope.launch {
+                delay(REFRESH_SETTLE_TIME)
+                minReloadedCount = 0
+                notifyUpdate()
+            }
+        }
+        val isShowingRefresh = isRefreshing || minReloadedCount > 0 && pageError == null
         val page = TvSubjectPage(
             items = items,
             isLoading = error == null &&
-                    (states == null || isRefreshing || isReloading && items.isEmpty() || states.append is LoadState.Loading),
-            isRefreshing = isRefreshing,
-            error = error ?: states?.firstError()?.let(TvLoadError::from),
+                    (states == null || isShowingRefresh || isReloading && items.isEmpty() || states.append is LoadState.Loading),
+            isRefreshing = isShowingRefresh,
+            error = pageError,
         )
         loadLog.onUpdate(page)
         onUpdate(page)
@@ -212,5 +310,14 @@ class TvSubjectPager internal constructor(
 
     private companion object {
         private val logger = logger<TvSubjectPager>()
+
+        /** 屏幕上在 [shownIndex] 之后的条目, 以及刷新后排序变化的余量 */
+        private const val RELOAD_MARGIN = 30
+
+        /** 刷新完成后, 数据库的变化可能稍后才会读取, 在此之前仍为刷新前的条目. 这段时间内没有变化才算完成 */
+        private val REFRESH_SETTLE_TIME = 300.milliseconds
+
+        /** 剩余的条目少于此数量时加载更多, 约 5 行 */
+        private const val PREFETCH_DISTANCE = 30
     }
 }
