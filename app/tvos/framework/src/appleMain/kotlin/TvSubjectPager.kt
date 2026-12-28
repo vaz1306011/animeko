@@ -180,14 +180,16 @@ class TvSubjectPager internal constructor(
     private fun notifyUpdate() {
         val states = presenter.loadStateFlow.value
         val error = pagesError
-        val isRefreshing = error == null && states?.isRefreshing() == true
+        val isReloading = error == null && states?.isReloading() == true
         // 服务器翻页时排序可能变化, 同一条目会出现两次
         val loadedItems = presenter.snapshot().items.distinctBy { it.id }
         // 收藏刷新时会先清空数据库再写入, 期间保留之前的条目, 避免界面失去焦点
-        if (loadedItems.isNotEmpty() || !isRefreshing) items = loadedItems
+        if (loadedItems.isNotEmpty() || !isReloading) items = loadedItems
+        val isRefreshing = error == null && states?.isRefreshing() == true
         val page = TvSubjectPage(
             items = items,
-            isLoading = error == null && (states == null || isRefreshing || states.append is LoadState.Loading),
+            isLoading = error == null &&
+                    (states == null || isRefreshing || isReloading && items.isEmpty() || states.append is LoadState.Loading),
             isRefreshing = isRefreshing,
             error = error ?: states?.firstError()?.let(TvLoadError::from),
         )
@@ -195,7 +197,14 @@ class TvSubjectPager internal constructor(
         onUpdate(page)
     }
 
-    private fun CombinedLoadStates.isRefreshing(): Boolean =
+    /**
+     * 正在从第一页重新加载. 有 [CombinedLoadStates.mediator] 时, 数据库每次变化都会使 [CombinedLoadStates.source] 重新读取,
+     * 例如保存每一页时, 这不是刷新.
+     */
+    private fun CombinedLoadStates.isRefreshing(): Boolean = (mediator ?: source).refresh is LoadState.Loading
+
+    /** 正在刷新或重新读取数据库 */
+    private fun CombinedLoadStates.isReloading(): Boolean =
         source.refresh is LoadState.Loading || mediator?.refresh is LoadState.Loading
 
     private fun CombinedLoadStates.firstError(): Throwable? =
