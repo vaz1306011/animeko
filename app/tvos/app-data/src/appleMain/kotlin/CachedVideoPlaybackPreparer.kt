@@ -44,12 +44,11 @@ class CachedVideoPlaybackPreparer(
             uri.hasM3u8Path()
         ) return prepared
 
-        // 直接播放时不能替换视频标记, 可能没有画面, 因此失败时先重试一次
-        return prepareCached(prepared) ?: prepareCached(prepared) ?: prepared
+        return prepareCached(prepared)
     }
 
-    /** 失败时返回 `null`. 不支持缓存时返回 [prepared]. */
-    private suspend fun prepareCached(prepared: HlsPlaybackPreparerResult): HlsPlaybackPreparerResult? {
+    /** 失败或不支持缓存时返回 [prepared]. */
+    private suspend fun prepareCached(prepared: HlsPlaybackPreparerResult): HlsPlaybackPreparerResult {
         val cache = ParallelRangeCache(httpClientProvider, prepared.data.uri, prepared.data.headers)
         var server: HlsProxyServer? = null
         val size: Long?
@@ -68,11 +67,11 @@ class CachedVideoPlaybackPreparer(
         } catch (e: Exception) {
             server?.close()
             cache.close()
-            // 超时也是 CancellationException, 但此时可以重试或直接播放
+            // 超时也是 CancellationException, 但此时可以直接播放
             if (e is CancellationException && e !is TimeoutCancellationException) throw e
             if (e is MediaSourceOpenException) throw e
             logger.warn(e) { "Failed to cache video" }
-            return null
+            return prepared
         }
         logger.info { "Caching video, size=$size" }
         return HlsPlaybackPreparerResult(

@@ -91,7 +91,8 @@ class TvTopShelfObserver(
                         }
                     }
                 }
-                // 重新观察会读取刚保存的数据, 并等到所有条目都加载完或失败
+                // 共用的条目可能还没有收到数据库的变化, 因此重新读取, 并等到所有条目都加载完或失败
+                subjects.clear()
                 onUpdate(observeItems().first())
             }
         }.invokeOnCompletion { onComplete() }
