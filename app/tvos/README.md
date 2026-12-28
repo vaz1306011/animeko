@@ -181,6 +181,8 @@ e -l objc -- (void)[[BGTaskScheduler sharedScheduler] _simulateLaunchForTaskWith
 
 自动匹配的弹幕不对时，可以在播放时的「弹幕」面板中选择「匹配弹幕」，搜索番剧并选择剧集，由 `TvDanmakuLoader.match` 替换弹弹play 弹幕。弹弹play 的搜索接口需要密钥，因此这里搜索的是 Animeko 的条目，弹幕由 Animeko 服务器按 Bangumi 剧集 ID 提供。匹配结果只对本次播放有效。
 
+「弹幕质量」按服务器的评分筛选弹幕，与其他平台是同一个设置，默认隐藏低分弹幕。
+
 「屏蔽繁体弹幕」默认关闭，由 `TraditionalDanmakuFilter` 作为额外的屏蔽规则实现，不受「使用屏蔽规则」影响。只屏蔽含有繁体专用字的弹幕；简体也会使用的字不算繁体，含有假名或日本新字体的弹幕视为日文，不屏蔽。
 
 简繁转换需要的 sokkuri 词典没有打包进 App，因此目前总是显示原文。
