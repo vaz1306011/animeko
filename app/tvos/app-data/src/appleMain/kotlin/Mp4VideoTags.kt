@@ -42,8 +42,35 @@ internal class Mp4VideoTag(val offset: Long, val replacement: String, val hasPar
     }
 }
 
-private fun ByteArray.readUInt(offset: Int, bytes: Int): Long =
+internal fun ByteArray.readUInt(offset: Int, bytes: Int): Long =
     (0..<bytes).fold(0L) { value, i -> (value shl 8) or (this[offset + i].toLong() and 0xFF) }
+
+/** 依次访问 [start] 到 [end] 中的 box, 不包含嵌套的 box */
+internal suspend fun visitMp4Boxes(
+    start: Long,
+    end: Long,
+    read: Mp4Reader,
+    onBox: suspend (type: String, contentStart: Long, end: Long) -> Unit,
+) {
+    var offset = start
+    while (offset + 8 <= end) {
+        val header = read(offset, minOf(16, end - offset).toInt())
+        var size = header.readUInt(0, 4)
+        var headerSize = 8
+        when (size) {
+            // 直到文件末尾
+            0L -> size = end - offset
+            1L -> {
+                if (header.size < 16) return
+                size = header.readUInt(8, 8)
+                headerSize = 16
+            }
+        }
+        if (size < headerSize || size > end - offset) return
+        onBox(header.decodeToString(4, 8), offset + headerSize, offset + size)
+        offset += size
+    }
+}
 
 /**
  * 查找 MP4 索引的位置. 无法确定时返回 `null`.
@@ -73,38 +100,17 @@ internal suspend fun findIndexOffset(fileSize: Long, read: Mp4Reader): Long? {
 internal suspend fun findVideoTags(indexOffset: Long, fileSize: Long, read: Mp4Reader): List<Mp4VideoTag> {
     val result = mutableListOf<Mp4VideoTag>()
 
-    suspend fun visit(start: Long, end: Long, onBox: suspend (type: String, contentStart: Long, end: Long) -> Unit) {
-        var offset = start
-        while (offset + 8 <= end) {
-            val header = read(offset, minOf(16, end - offset).toInt())
-            var size = header.readUInt(0, 4)
-            var headerSize = 8
-            when (size) {
-                // 直到文件末尾
-                0L -> size = end - offset
-                1L -> {
-                    if (header.size < 16) return
-                    size = header.readUInt(8, 8)
-                    headerSize = 16
-                }
-            }
-            if (size < headerSize || size > end - offset) return
-            onBox(header.decodeToString(4, 8), offset + headerSize, offset + size)
-            offset += size
-        }
-    }
-
     suspend fun visitPath(start: Long, end: Long, path: List<String>) {
-        visit(start, end) { type, contentStart, contentEnd ->
+        visitMp4Boxes(start, end, read) { type, contentStart, contentEnd ->
             if (path.isNotEmpty()) {
                 // stsd 的内容之前有版本和数量, 各 4 字节
                 val skipped = if (type == "stsd") 8 else 0
                 if (type == path.first()) visitPath(contentStart + skipped, contentEnd, path.drop(1))
-                return@visit
+                return@visitMp4Boxes
             }
-            val replacement = replacements[type] ?: return@visit
+            val replacement = replacements[type] ?: return@visitMp4Boxes
             var hasParameterSets = false
-            visit(contentStart + SAMPLE_ENTRY_SIZE, contentEnd) { child, childStart, childEnd ->
+            visitMp4Boxes(contentStart + SAMPLE_ENTRY_SIZE, contentEnd, read) { child, childStart, childEnd ->
                 if (child == "hvcC" && childEnd - childStart <= MAX_CONFIGURATION_SIZE) {
                     hasParameterSets = hasParameterSets(read(childStart, (childEnd - childStart).toInt()))
                 }

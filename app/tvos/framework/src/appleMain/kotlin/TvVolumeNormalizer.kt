@@ -66,9 +66,9 @@ internal class TvVolumeNormalizer(
         }
     }
 
-    /** 优先保证播放流畅. */
+    /** 优先保证播放流畅. 暂停时用户可能在拖动进度条, 不与预览画面争用网络. */
     private suspend fun awaitSmoothPlayback() {
-        player.state.first { it.mediaStatus == MediaStatus.Ready && !it.isBuffering }
+        player.state.first { it.mediaStatus == MediaStatus.Ready && it.playWhenReady && !it.isBuffering }
     }
 
     /** 逐渐改变音量, 避免播放中突然变化. */

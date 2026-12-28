@@ -41,6 +41,7 @@ import me.him188.ani.app.domain.media.hls.HlsPlaybackPreparer
 import me.him188.ani.app.domain.media.hls.HttpsPlaybackPreparer
 import me.him188.ani.app.domain.media.hls.IFrameHlsPlaybackPreparer
 import me.him188.ani.app.domain.media.hls.PlatformHlsPlaybackPreparer
+import me.him188.ani.app.domain.media.hls.SlowReadMonitor
 import me.him188.ani.app.domain.media.loudness.MediaLoudnessMeter
 import me.him188.ani.app.domain.media.loudness.VolumeNormalizationSetting
 import me.him188.ani.app.domain.media.resolver.ApiVideoMediaResolver
@@ -185,6 +186,7 @@ private fun getTvosModules(context: IosContext, scope: CoroutineScope) = module 
             serverPoolEnabled = get<FeatureFlagManager>()::isDanmakuServerPoolEnabled,
         )
     }
+    single { SlowReadMonitor() }
     single {
         PlaybackPreparation(
             resolverDelegate = MediaResolver.from(
@@ -196,7 +198,7 @@ private fun getTvosModules(context: IosContext, scope: CoroutineScope) = module 
             ),
             preparerDelegate = HttpsPlaybackPreparer(
                 CachedVideoPlaybackPreparer(
-                    IFrameHlsPlaybackPreparer(PlatformHlsPlaybackPreparer(get()), get()), get(),
+                    IFrameHlsPlaybackPreparer(PlatformHlsPlaybackPreparer(get()), get()), get(), get(),
                 ),
             ),
             httpClientProvider = get(),
