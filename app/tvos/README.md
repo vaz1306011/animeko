@@ -77,7 +77,7 @@
 单元测试在 tvOS 模拟器中运行，需要 macOS：
 
 ```shell
-./gradlew -p app/tvos :app-data:tvosSimulatorArm64Test
+./gradlew -p app/tvos :app-data:tvosSimulatorArm64Test :framework:tvosSimulatorArm64Test
 ```
 
 ## 运行 App
