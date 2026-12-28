@@ -264,6 +264,35 @@ class TvSubjectDetails(
     val isRefreshing: Boolean,
 )
 
+/** 使单个条目的缓存过期. 上游的 [SubjectCollectionRepository.invalidateAllCaches] 会使所有条目和收藏列表一起过期. */
+internal class TvSubjectCache(database: AniDatabase) {
+    private val subjectDao = database.subjectCollection()
+    private val episodeDao = database.episodeCollection()
+
+    /** 正在观察此条目的 [SubjectCollectionRepository.subjectCollectionFlow] 会从服务器重新加载. 没有缓存时不做任何事. */
+    suspend fun invalidate(subjectId: Int) {
+        val subject = subjectDao.getById(subjectId) ?: return
+        subjectDao.upsert(subject.copy(lastFetched = 0))
+    }
+
+    /**
+     * 缓存中有条目但没有剧集时, 使条目过期. 没有缓存时等待加载条目. 每次加载最多调用一次, 因为条目可能真的没有剧集.
+     *
+     * 上游先保存条目再保存剧集, 不在同一个事务中. 如果在两者之间取消, 例如离开了收藏页, 条目在缓存过期前会一直没有剧集.
+     */
+    suspend fun refetchMissingEpisodes(subjectId: Int) {
+        subjectDao.findById(subjectId).filterNotNull().first()
+        delay(500.milliseconds) // 条目可能刚刚保存, 等待保存剧集
+        if (episodeDao.listIdBySubjectId(subjectId).first().isNotEmpty()) return
+        logger.warn { "Subject $subjectId is cached without episodes, refetching" }
+        invalidate(subjectId)
+    }
+
+    private companion object {
+        private val logger = logger<TvSubjectCache>()
+    }
+}
+
 /**
  * 加载并观察条目详情, 观看进度. 不再使用时必须 [close]. 回调在主线程执行.
  *
@@ -282,6 +311,7 @@ class TvSubjectDetailsLoader(
     private val histories = koin.get<EpisodePlayHistoryRepository>()
     private val subjectDao = koin.get<AniDatabase>().subjectCollection()
     private val episodeDao = koin.get<AniDatabase>().episodeCollection()
+    private val cache = TvSubjectCache(koin.get())
     private val scope: CoroutineScope = application.scope.childScope() + Dispatchers.Main
     private var loadJob: Job? = null
 
@@ -303,11 +333,11 @@ class TvSubjectDetailsLoader(
         loadJob?.cancel()
         loadJob = scope.launch {
             launch { loadRelatedSubjects() }
-            launch { refetchMissingEpisodes() }
+            launch { cache.refetchMissingEpisodes(subjectId) }
             var cached: SubjectCollectionInfo? = null
             try {
-                // 缓存过期后, observeDetails 会从服务器重新加载. 上游只能使所有条目一起过期.
-                if (invalidateCache) collections.invalidateAllCaches()
+                // 缓存过期后, observeDetails 会从服务器重新加载
+                if (invalidateCache) cache.invalidate(subjectId)
                 coroutineScope {
                     launch { failWhenNotFetched() }
                     observeDetails(collections.subjectCollectionFlow(subjectId).onEach { cached = it })
@@ -331,20 +361,6 @@ class TvSubjectDetailsLoader(
             delay(FETCH_TIMEOUT)
             throw NoSuchElementException("Subject $subjectId is not available from server")
         }
-    }
-
-    /**
-     * 缓存中有条目但没有剧集时, 使条目过期, 让 [observeDetails] 从服务器重新加载. 每次加载最多一次, 因为条目可能真的没有剧集.
-     *
-     * 上游先保存条目再保存剧集, 不在同一个事务中. 如果在两者之间取消, 例如离开了收藏页, 条目在缓存过期前会一直没有剧集.
-     */
-    private suspend fun refetchMissingEpisodes() {
-        subjectDao.findById(subjectId).filterNotNull().first()
-        delay(500.milliseconds) // 条目可能刚刚保存, 等待保存剧集
-        if (episodeDao.listIdBySubjectId(subjectId).first().isNotEmpty()) return
-        val subject = subjectDao.getById(subjectId) ?: return
-        logger.warn { "Subject $subjectId is cached without episodes, refetching" }
-        subjectDao.upsert(subject.copy(lastFetched = 0))
     }
 
     /** 关联条目不影响播放, 因此加载失败时不提示. */
