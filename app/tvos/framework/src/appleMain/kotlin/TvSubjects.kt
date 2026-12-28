@@ -9,6 +9,7 @@
 
 package me.him188.ani.tvos
 
+import androidx.paging.PagingConfig
 import androidx.paging.PagingData
 import androidx.paging.filter
 import androidx.paging.map
@@ -101,7 +102,7 @@ class TvSubjectCatalog(private val application: TvApplication) {
 
     /** Bangumi 热度排行 */
     fun trending(onUpdate: (TvSubjectPage) -> Unit): TvSubjectPager =
-        pager(onUpdate) { mode ->
+        pager("trending", onUpdate) { mode ->
             koin.get<TrendsRepository>().trendingRankingPager().map { page ->
                 page.map { it.subject.subjectInfo }.filter { it.isVisible(mode) }.map { it.toTvSubject() }
             }
@@ -109,7 +110,7 @@ class TvSubjectCatalog(private val application: TvApplication) {
 
     /** 收藏为在看的条目, 有新剧集可看的在前. 需要登录. */
     fun followed(onUpdate: (TvSubjectPage) -> Unit): TvSubjectPager =
-        pager(onUpdate) { mode ->
+        pager("followed", onUpdate) { mode ->
             koin.get<FollowedSubjectsRepository>().followedSubjectsPager().map { page ->
                 page.filter { it.subjectInfo.isVisible(mode) }.map {
                     it.subjectInfo.toTvSubject(it.subjectProgressInfo.continueWatchingStatus.toProgressText())
@@ -119,15 +120,15 @@ class TvSubjectCatalog(private val application: TvApplication) {
 
     /** 用户收藏的条目, 最近更新的在前. 需要登录. */
     fun collection(type: TvCollectionType, onUpdate: (TvSubjectPage) -> Unit): TvSubjectPager =
-        pager(onUpdate) { mode ->
+        pager("collection $type", onUpdate) { mode ->
             val query = CollectionsFilterQuery(type.toUnified())
-            koin.get<SubjectCollectionRepository>().subjectCollectionsPager(query).map { page ->
+            koin.get<SubjectCollectionRepository>().subjectCollectionsPager(query, CollectionPagingConfig).map { page ->
                 page.map { it.subjectInfo }.filter { it.isVisible(mode) }.map { it.toTvSubject() }
             }
         }
 
     fun search(keywords: String, onUpdate: (TvSubjectPage) -> Unit): TvSubjectPager =
-        pager(onUpdate) { mode ->
+        pager("search", onUpdate) { mode ->
             val query = SubjectSearchQuery(keywords).normalized().withNsfwFilter(mode)
             koin.get<SubjectSearchRepository>().searchSubjects(query).map { page ->
                 page.map { it.subjectInfo }.filter { it.isVisible(mode) }.map { it.toTvSubject() }
@@ -136,13 +137,20 @@ class TvSubjectCatalog(private val application: TvApplication) {
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private fun pager(
+        name: String,
         onUpdate: (TvSubjectPage) -> Unit,
         pages: (NsfwMode) -> Flow<PagingData<TvSubject>>,
-    ) = TvSubjectPager(application, nsfwMode.flatMapLatest { pages(it) }, onUpdate)
+    ) = TvSubjectPager(application, name, nsfwMode.flatMapLatest { pages(it) }, onUpdate)
 
     /** 界面没有模糊封面的功能, 因此只在用户选择直接显示时才列出 NSFW 条目. */
     private fun SubjectInfo.isVisible(mode: NsfwMode) = !nsfw || mode == NsfwMode.DISPLAY
 }
+
+/**
+ * 数据库变化时, 例如保存每一页后, 分页器只重新读取当前位置附近的 [PagingConfig.initialLoadSize] 个条目, 其余的变为占位符.
+ * 列表不显示占位符, 向上滚动时会缺少前面的条目, 因此每次都读取全部条目. 从服务器加载时每页仍为 [PagingConfig.pageSize] 个.
+ */
+private val CollectionPagingConfig = PagingConfig(pageSize = 30, prefetchDistance = 30, initialLoadSize = 10_000)
 
 internal val SettingsRepository.nsfwModeFlow: Flow<NsfwMode>
     get() = uiSettings.flow.map { it.searchSettings.nsfwMode }.distinctUntilChanged()
