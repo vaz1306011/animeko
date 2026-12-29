@@ -129,7 +129,7 @@ struct SubjectDetailsView: View {
 
     private var header: some View {
         HStack(alignment: .top, spacing: 60) {
-            RemoteImage(url: model.details?.subject.imageUrl ?? route.imageURL)
+            RemoteImage(url: model.details?.subject.imageUrl ?? route.imageURL, maxPixelLength: 1080)
                 .frame(width: 380, height: 540)
                 .clipShape(.rect(cornerRadius: 20))
             VStack(alignment: .leading, spacing: 24) {

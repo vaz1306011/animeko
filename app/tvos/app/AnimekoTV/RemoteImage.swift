@@ -16,16 +16,16 @@ private let logger = Logger(subsystem: "org.openani.animeko.tvos", category: "im
 struct RemoteImage: View {
     let url: String
     var isBlurred = false
-    /// 图片较长的一边的最大像素数, 默认足够显示条目详情中的封面
-    var maxPixelLength: CGFloat = 1080
+    /// 图片较长的一边的最大像素数, 默认足够显示列表中的封面
+    var maxPixelLength: CGFloat = 800
 
     @State private var loaded: (key: RemoteImageKey, image: UIImage)?
 
     var body: some View {
         let key = RemoteImageKey(url: url, maxPixelLength: maxPixelLength)
         // task 在首次显示之后才执行, 因此在这里读取内存缓存, 避免闪现占位背景
-        // 地址变化后, 例如条目详情中换成更清晰的封面时, 新的图片加载完成前保留之前的图片
-        let image = loaded?.key == key ? loaded?.image : RemoteImageLoader.shared.cachedImage(key) ?? loaded?.image
+        // 需要更清晰的图片时, 例如打开条目详情, 加载完成前显示缓存中较小的图片或之前的图片
+        let image = loaded?.key == key ? loaded?.image : RemoteImageLoader.shared.cachedImage(url) ?? loaded?.image
         ZStack {
             if let image {
                 Image(uiImage: image).resizable().scaledToFill().blur(radius: isBlurred ? 40 : 0, opaque: true)
@@ -51,12 +51,14 @@ struct RemoteImageKey: Hashable {
 final class RemoteImageLoader {
     static let shared = RemoteImageLoader()
 
-    /// 解码后的图片, 约 150 张封面. 系统内存不足时会自动清除
-    private let images: NSCache<NSString, UIImage> = {
-        let cache = NSCache<NSString, UIImage>()
-        cache.totalCostLimit = 200 << 20
+    /// 每个地址解码后的图片, 约 160 张列表中的封面. 系统内存不足时会自动清除
+    private let images: NSCache<NSString, CachedImage> = {
+        let cache = NSCache<NSString, CachedImage>()
+        cache.totalCostLimit = 300 << 20
         return cache
     }()
+
+    private var loadingTasks: [RemoteImageKey: Task<UIImage?, Error>] = [:]
 
     /// 与其他平台相同, 磁盘缓存为 100 MB, 按地址缓存, 不检查是否过期
     private let session: URLSession = {
@@ -74,20 +76,21 @@ final class RemoteImageLoader {
 
     private init() {}
 
-    func cachedImage(_ key: RemoteImageKey) -> UIImage? { images.object(forKey: key.cacheKey) }
+    /// 可能比需要的小
+    func cachedImage(_ url: String) -> UIImage? { images.object(forKey: url as NSString)?.image }
 
     /// 网络或服务器出错时一直重试, 直到加载成功或当前任务取消.
     ///
     /// - Returns: 取消, 图片不存在或无法解码时为 `nil`
     func image(_ key: RemoteImageKey) async -> UIImage? {
-        guard let url = URL(string: key.url) else { return nil }
         var retryDelay = 1
         while !Task.isCancelled {
-            if let image = cachedImage(key) { return image }
+            if let cached = images.object(forKey: key.url as NSString), cached.maxPixelLength >= key.maxPixelLength {
+                return cached.image
+            }
             do {
-                return await decode(try await data(from: url), key)
+                return try await loadingTask(key).value
             } catch {
-                if Task.isCancelled { return nil }
                 logger.error("failed to load \(key.url, privacy: .public): \(error, privacy: .public)")
                 if let error = error as? RemoteImageHTTPError, !error.isTemporary { return nil }
             }
@@ -97,15 +100,28 @@ final class RemoteImageLoader {
         return nil
     }
 
-    private func decode(_ data: Data, _ key: RemoteImageKey) async -> UIImage? {
+    /// 加载一次图片, 同时显示的相同图片只加载一次. 图片离开屏幕后仍会完成并写入缓存, 滚动回来时不需要重新加载.
+    private func loadingTask(_ key: RemoteImageKey) -> Task<UIImage?, Error> {
+        if let task = loadingTasks[key] { return task }
+        let task = Task {
+            defer { loadingTasks[key] = nil }
+            return try await load(key)
+        }
+        loadingTasks[key] = task
+        return task
+    }
+
+    private func load(_ key: RemoteImageKey) async throws -> UIImage? {
+        guard let url = URL(string: key.url) else { return nil }
+        let data = try await data(from: url)
         guard let original = UIImage(data: data),
               let image = await original.byPreparingThumbnail(ofSize: original.size.fitting(key.maxPixelLength))
         else {
             logger.error("cannot decode \(key.url, privacy: .public)")
             return nil
         }
-        let cost = image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
-        images.setObject(image, forKey: key.cacheKey, cost: cost)
+        let cached = CachedImage(image: image, maxPixelLength: key.maxPixelLength)
+        images.setObject(cached, forKey: key.url as NSString, cost: image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0)
         return image
     }
 
@@ -126,8 +142,14 @@ private struct RemoteImageHTTPError: Error {
     var isTemporary: Bool { statusCode >= 500 || statusCode == 408 || statusCode == 429 }
 }
 
-private extension RemoteImageKey {
-    var cacheKey: NSString { "\(maxPixelLength) \(url)" as NSString }
+private final class CachedImage {
+    let image: UIImage
+    let maxPixelLength: CGFloat
+
+    init(image: UIImage, maxPixelLength: CGFloat) {
+        self.image = image
+        self.maxPixelLength = maxPixelLength
+    }
 }
 
 extension CGSize {
