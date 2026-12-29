@@ -65,6 +65,8 @@ final class CollectionModel {
 final class CollectionList: Identifiable {
     let type: TvCollectionType
     private(set) var page: TvSubjectPage?
+    /// 每次请求回到顶部时增加
+    private(set) var scrollToTopRequests = 0
 
     @ObservationIgnored
     private var pager: TvSubjectPager?
@@ -77,6 +79,8 @@ final class CollectionList: Identifiable {
     }
 
     func refresh() { pager?.refresh() }
+
+    func scrollToTop() { scrollToTopRequests += 1 }
 
     func onItemShown(_ subjectID: Int32) { pager?.onItemShown(subjectId: subjectID) }
 
@@ -107,6 +111,8 @@ struct CollectionView: View {
                 }
                 .pickerStyle(.segmented)
                 .focused($isTypePickerFocused)
+                // 移动焦点时已经切换分类, 因此按下时总是当前分类
+                .onTapGesture { model.current?.scrollToTop() }
                 .padding(.top, 40)
                 // 标签栏隐藏时, 滚动区域会延伸到屏幕顶部. 分类必须在它上方才能获得焦点
                 .zIndex(1)
@@ -156,19 +162,29 @@ private struct CollectionListView: View {
     /// 焦点离开列表后保留, 使焦点回来时仍在同一个条目
     @State private var lastSubjectID: Int32?
 
+    private static let topID = "top"
+
     var body: some View {
-        ScrollView {
-            Group {
-                if let page = list.page, page.hasNoResults {
-                    Text("没有\(list.type.label)的条目")
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(40)
-                } else {
-                    SubjectGrid(page: list.page, onItemShown: list.onItemShown, retry: list.retry, focus: $focusedSubjectID)
+        ScrollViewReader { proxy in
+            ScrollView {
+                Group {
+                    if let page = list.page, page.hasNoResults {
+                        Text("没有\(list.type.label)的条目")
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(40)
+                    } else {
+                        SubjectGrid(page: list.page, onItemShown: list.onItemShown, retry: list.retry, focus: $focusedSubjectID)
+                    }
                 }
+                .padding(.vertical, 40)
+                .id(Self.topID)
             }
-            .padding(.vertical, 40)
+            .onChange(of: list.scrollToTopRequests) {
+                // 之后向下移动时从第一个条目开始
+                lastSubjectID = list.page?.items.first?.id
+                withAnimation { proxy.scrollTo(Self.topID, anchor: .top) }
+            }
         }
         .onChange(of: focusedSubjectID) { previousID, id in
             guard let id else { return }
