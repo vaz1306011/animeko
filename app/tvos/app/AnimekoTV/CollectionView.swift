@@ -89,6 +89,8 @@ struct CollectionView: View {
     let model: CollectionModel
     let isLoggedIn: Bool
 
+    @FocusState private var isTypePickerFocused: Bool
+
     private static let types: [TvCollectionType] = [.dropped, .wish, .doing, .onHold, .done]
 
     var body: some View {
@@ -101,6 +103,7 @@ struct CollectionView: View {
                         }
                     }
                     .pickerStyle(.segmented)
+                    .focused($isTypePickerFocused)
                     // 切换时两个分类的内容重叠在一起淡入淡出
                     ZStack(alignment: .top) {
                         VStack {
@@ -114,6 +117,8 @@ struct CollectionView: View {
                         .transition(.opacity)
                     }
                     .animation(.easeInOut(duration: 0.2), value: model.type)
+                    // 先返回到分类, 再次按返回键才到标签栏
+                    .onExitCommand { isTypePickerFocused = true }
                 }
                 .padding(.vertical, 40)
             }
