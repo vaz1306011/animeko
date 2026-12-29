@@ -45,7 +45,7 @@ struct RootView: View {
     var body: some View {
         NavigationStack(path: $path) {
             TabView(selection: $tab) {
-                SearchView(model: search)
+                SearchView(model: search) { path.append($0) }
                     .tabItem { Label("搜索", systemImage: "magnifyingglass") }
                     .tag(AppTab.search)
                 ExplorationView(model: exploration, isLoggedIn: account.user != nil)
