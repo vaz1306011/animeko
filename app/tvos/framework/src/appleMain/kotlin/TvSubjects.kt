@@ -79,6 +79,8 @@ class TvSubject(
     val imageUrl: String,
     /** 观看进度, 例如 `继续观看 03`. 只有 [TvSubjectCatalog.followed] 提供 */
     val progressText: String? = null,
+    /** 是否模糊封面. 只有 [TvSubjectCatalog] 提供 */
+    val isImageBlurred: Boolean = false,
 )
 
 /** 播放过或将要播放的剧集, 包含从其他设备同步来的记录. */
@@ -101,7 +103,7 @@ class TvSubjectCatalog(private val application: TvApplication) {
     fun trending(onUpdate: (TvSubjectPage) -> Unit): TvSubjectPager =
         pager("trending", onUpdate) { mode ->
             koin.get<TrendsRepository>().trendingRankingPager().map { page ->
-                page.map { it.subject.subjectInfo }.filter { it.isVisible(mode) }.map { it.toTvSubject() }
+                page.map { it.subject.subjectInfo }.filter { it.isVisible(mode) }.map { it.toTvSubject(mode) }
             }
         }
 
@@ -110,7 +112,7 @@ class TvSubjectCatalog(private val application: TvApplication) {
         pager("followed", onUpdate) { mode ->
             koin.get<FollowedSubjectsRepository>().followedSubjectsPager().map { page ->
                 page.filter { it.subjectInfo.isVisible(mode) }.map {
-                    it.subjectInfo.toTvSubject(it.subjectProgressInfo.continueWatchingStatus.toProgressText())
+                    it.subjectInfo.toTvSubject(mode, it.subjectProgressInfo.continueWatchingStatus.toProgressText())
                 }
             }
         }
@@ -122,7 +124,7 @@ class TvSubjectCatalog(private val application: TvApplication) {
         val query = CollectionsFilterQuery(type.toUnified())
         return pager("collection $type", onUpdate, window) { mode ->
             window.pages { config -> collections.subjectCollectionsPager(query, config) }.map { page ->
-                page.map { it.subjectInfo }.filter { it.isVisible(mode) }.map { it.toTvSubject() }
+                page.map { it.subjectInfo }.filter { it.isVisible(mode) }.map { it.toTvSubject(mode) }
             }
         }
     }
@@ -131,7 +133,7 @@ class TvSubjectCatalog(private val application: TvApplication) {
         pager("search", onUpdate) { mode ->
             val query = SubjectSearchQuery(keywords).normalized().withNsfwFilter(mode)
             koin.get<SubjectSearchRepository>().searchSubjects(query).map { page ->
-                page.map { it.subjectInfo }.filter { it.isVisible(mode) }.map { it.toTvSubject() }
+                page.map { it.subjectInfo }.filter { it.isVisible(mode) }.map { it.toTvSubject(mode) }
             }
         }
 
@@ -143,8 +145,7 @@ class TvSubjectCatalog(private val application: TvApplication) {
         pages: (NsfwMode) -> Flow<PagingData<TvSubject>>,
     ) = TvSubjectPager(application.scope, name, nsfwMode.flatMapLatest { pages(it) }, window, onUpdate)
 
-    /** 界面没有模糊封面的功能, 因此只在用户选择直接显示时才列出 NSFW 条目. */
-    private fun SubjectInfo.isVisible(mode: NsfwMode) = !nsfw || mode == NsfwMode.DISPLAY
+    private fun SubjectInfo.isVisible(mode: NsfwMode) = !nsfw || mode != NsfwMode.HIDE
 }
 
 internal val SettingsRepository.nsfwModeFlow: Flow<NsfwMode>
@@ -451,8 +452,8 @@ class TvSubjectDetailsLoader(
     }
 }
 
-private fun SubjectInfo.toTvSubject(progressText: String? = null) =
-    TvSubject(subjectId, displayName, imageLarge, progressText)
+private fun SubjectInfo.toTvSubject(mode: NsfwMode = NsfwMode.DISPLAY, progressText: String? = null) =
+    TvSubject(subjectId, displayName, imageLarge, progressText, isImageBlurred = nsfw && mode == NsfwMode.BLUR)
 
 /** 文字与其他平台的 `SubjectProgressState.buttonText` 相同. */
 private fun ContinueWatchingStatus.toProgressText(): String = when (this) {

@@ -18,7 +18,7 @@
 | `:framework` | 供 Xcode 使用的 `AnimekoKit.framework`：App 启动入口，以及供 SwiftUI 使用的条目、剧集播放、登录和弹幕接口 |
 | `app/` | SwiftUI App、Top Shelf 扩展与 Xcode 工程 |
 
-分页的名称和顺序与 Android TV 版相同：搜索、探索、时间表、追番，另有「我的」，用于查看播放记录、管理账号和打开设置。设置由整台电视共用，分为播放、数据源和弹幕三部分。
+分页的名称和顺序与 Android TV 版相同：搜索、探索、时间表、追番，另有「我的」，用于查看播放记录、管理账号和打开设置。设置由整台电视共用，分为播放、数据源和弹幕三部分，另外可以选择 NSFW 内容的显示方式。
 
 在搜索、探索、时间表、追番和条目详情中，按遥控器的播放键刷新当前页面。刷新时保留之前的内容，并在右上角显示提示。搜索页的系统键盘用播放键切换键盘，因此只在焦点位于搜索结果时刷新。
 
@@ -165,7 +165,7 @@ HEVC 视频的标记为 `hev1` 时，AVFoundation 只播放声音而没有画面
 
 App 位于主屏幕第一行并被选中时，屏幕上方显示当前账号可以继续看的 10 个条目和要看的剧集，包括播放过的和收藏为在看的，最近播放或更新收藏的在前。已经看完、正在等待更新，以及标记为看过或抛弃的条目不显示。选择后打开详情，按遥控器的播放键直接播放。
 
-内容由独立进程中的扩展 `TopShelf` 提供。它不启动 Kotlin 部分，只读取 App 通过 App Group 写入的列表：`TvTopShelfObserver` 观察播放记录和收藏，`TopShelfPublisher` 写入并通知系统刷新。与 App 内的列表相同，只在用户选择直接显示时才包含 NSFW 条目。扩展通过 `animeko-tv://subject/<条目 ID>?episode=<剧集 ID>` 打开 App。
+内容由独立进程中的扩展 `TopShelf` 提供。它不启动 Kotlin 部分，只读取 App 通过 App Group 写入的列表：`TvTopShelfObserver` 观察播放记录和收藏，`TopShelfPublisher` 写入并通知系统刷新。系统的界面不能模糊图片，因此只在用户选择直接显示时才包含 NSFW 条目。扩展通过 `animeko-tv://subject/<条目 ID>?episode=<剧集 ID>` 打开 App。
 
 App 在后台时，系统会不定期唤醒它，由 `TvTopShelfObserver.refresh` 从服务器取得其他设备的观看进度和收藏，因此在手机上看过后不打开 App 也会更新。每次进入后台时请求在 15 分钟后唤醒，实际时间由系统决定，可能是几小时后；用户关闭后台刷新或强制退出 App 后不会唤醒。模拟器不支持 `BGTaskScheduler`，只能在 Apple TV 上测试：用 Xcode 运行，让 App 进入后台后暂停，在 LLDB 中执行以下命令，继续运行后会立即触发：
 

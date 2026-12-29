@@ -58,7 +58,7 @@ class TvTopShelfItem(
 /**
  * 观察主屏幕 Top Shelf 显示的内容: 播放过或在看, 并且还有剧集可以继续看的条目. 不再使用时必须 [close]. 回调在主线程执行.
  *
- * 与 App 内的列表相同, 只在用户选择直接显示时才包含 NSFW 条目.
+ * 系统的界面不能模糊图片, 因此只在用户选择直接显示时才包含 NSFW 条目.
  */
 class TvTopShelfObserver(
     application: TvApplication,
