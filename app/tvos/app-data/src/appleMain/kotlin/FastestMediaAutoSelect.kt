@@ -18,6 +18,7 @@ import kotlinx.atomicfu.locks.synchronized
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -31,7 +32,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
@@ -50,6 +50,7 @@ import me.him188.ani.app.domain.media.selector.MatchMetadata.SubjectMatchKind
 import me.him188.ani.app.domain.mediasource.GetMediaSelectorSourceTiersUseCase
 import me.him188.ani.app.domain.settings.GetMediaSelectorSettingsFlowUseCase
 import me.him188.ani.datasources.api.Media
+import me.him188.ani.app.domain.mediasource.codec.MediaSourceTier
 import me.him188.ani.datasources.api.source.MediaSourceKind
 import me.him188.ani.utils.logging.info
 import me.him188.ani.utils.logging.logger
@@ -104,7 +105,8 @@ class ManualSourceStore(
  *
  * 1. 用户为番剧手动选择过的数据源, 见 [ManualSourceStore].
  * 2. 同一轮播放中, 上一次播放的数据源. 打开播放界面时开始新的一轮, 见 [startRound] 和 [endRound].
- * 3. 最先可以播放的资源, 不考虑数据源的优先级. 各个数据源一有精确匹配的资源就开始解析, 不等待其他数据源.
+ * 3. 最先可以播放的资源. 各个数据源一有精确匹配的资源就开始解析, 不等待其他数据源.
+ *    得到第一个结果后, 再等待优先级更高的数据源片刻, 使用其中优先级最高的.
  *
  * 都没有结果, 或关闭了快速选源时, 由上游的 [MediaAutoSelector] 代替第 3 步. 选中的资源由 [preparation] 直接交给播放器.
  */
@@ -304,6 +306,7 @@ class FastestMediaAutoSelectUseCase(
             ).distinctBy { it.channel.mediaSourceId },
             includeOthers = settings.fastSelectWebKind,
             timeout = FUZZY_MATCH_AFTER,
+            sourceTiers = getSourceTiers().first(),
             preferredFirst = preferredFirst,
             prepare = prepare,
         ).run(mediaSelector.autoSelectSnapshots(sourceSnapshots(session)), mediaSelector.selected)
@@ -385,13 +388,16 @@ class FastestMediaAutoSelectUseCase(
 }
 
 /**
- * 同时尝试各个 Web 数据源中的资源, 得到 [preferred] 中的或首个可以播放的.
+ * 同时尝试各个 Web 数据源中的资源, 得到 [preferred] 中的, 或最先可以播放的.
+ *
+ * 有资源可以播放后, 再等待优先级更高的数据源 [HIGHER_TIER_WAIT], 使用其中优先级最高的. 优先级相同时使用最先完成的.
  *
  * 同一数据源的资源按偏好逐个尝试, 因此对每个网站最多同时发起一个请求.
  *
  * @param preferred 依次等待的数据源. 其中没有精确匹配的资源时, 也使用模糊匹配的
  * @param includeOthers 是否也尝试其他数据源, 只使用其中精确匹配的资源
  * @param timeout 从开始尝试其他数据源起, 等待它们的时间
+ * @param sourceTiers 数据源的优先级, 只用于比较 [preferred] 以外的结果
  * @param preferredFirst 是否依次尝试 [preferred], 都没有结果后才开始尝试其他数据源. 为 `false` 时同时开始
  * @param prepare 准备播放资源, 无法播放时返回 `null`. 没有被选中的结果会关闭
  */
@@ -399,6 +405,7 @@ internal class MediaRace<T : AutoCloseable>(
     private val preferred: List<PreferredChannel>,
     private val includeOthers: Boolean,
     private val timeout: Duration,
+    private val sourceTiers: MediaSelectorSourceTiers,
     private val preferredFirst: Boolean = false,
     private val prepare: suspend (Media, EpisodeInfo) -> T?,
 ) {
@@ -444,12 +451,13 @@ internal class MediaRace<T : AutoCloseable>(
                 .filter { it.kind == MediaSourceKind.WEB }.map { it.mediaSourceId }
             val attempts = sourceIds.associateWith { CompletableDeferred<Result.Won<T>?>() }
                 .filterKeys { id -> includeOthers || preferred.any { it.channel.mediaSourceId == id } }
-            val fastest = CompletableDeferred<Result.Won<T>?>()
+            /** 已经结束的数据源, 按结束的顺序. 没有可以播放的资源时为 `null` */
+            val finished = MutableStateFlow(emptyMap<String, Result.Won<T>?>())
             val jobs = attempts.mapValues { (sourceId, attempt) ->
                 launch(start = start) {
                     val won = trySource(sourceId, latest.filterNotNull(), onPrepared)
+                    finished.update { it + (sourceId to won) }
                     attempt.complete(won)
-                    if (won != null) fastest.complete(won)
                 }
             }
 
@@ -463,19 +471,36 @@ internal class MediaRace<T : AutoCloseable>(
                 return@launch
             }
             jobs.values.forEach { it.start() }
-            launch {
-                jobs.values.joinAll()
-                fastest.complete(null)
+            val higherTierDeadline = launch {
+                finished.first { results -> results.values.any { it != null } }
+                delay(HIGHER_TIER_WAIT)
             }
-            val won = select<Result.Won<T>?> {
-                // 同时完成时使用前者
-                fastest.onAwait { it }
-                deadline.onJoin { null }
+            val best = async { finished.first { it.isDecided(attempts.keys) } }
+            select {
+                best.onAwait {}
+                higherTierDeadline.onJoin {}
+                deadline.onJoin {}
             }
+            val won = finished.value.values.filterNotNull().minByOrNull { it.tier }
             result.complete(won ?: Result.NoneAvailable)
         }
         result.await().also { coroutineContext.cancelChildren() }
     }
+
+    /** 是否所有数据源都已经结束, 或剩余的数据源的优先级都不高于已有的结果 */
+    private fun Map<String, Result.Won<T>?>.isDecided(sourceIds: Set<String>): Boolean {
+        val pending = sourceIds - keys
+        if (pending.isEmpty()) return true
+        val best = values.filterNotNull().minOfOrNull { it.tier } ?: return false
+        return pending.all { getHighestTier(it) >= best }
+    }
+
+    private val Result.Won<T>.tier: MediaSourceTier
+        get() = candidate.result.let { sourceTiers.get(it.mediaSourceId, it.properties.alliance) }
+
+    /** 数据源和其中各个线路的最高优先级, 数值越小优先级越高 */
+    private fun getHighestTier(sourceId: String): MediaSourceTier =
+        (sourceTiers.channelTiers[sourceId]?.values.orEmpty() + sourceTiers[sourceId]).min()
 
     private suspend fun trySource(
         sourceId: String,
@@ -527,5 +552,10 @@ internal class MediaRace<T : AutoCloseable>(
             eligible, preference.copy(alliance = ANY_FILTER, mediaSourceId = ANY_FILTER), availableAlliances, context, settings,
         )
         return eligible.find { it.result == media }
+    }
+
+    companion object {
+        /** 得到第一个可以播放的资源后, 等待优先级更高的数据源的时间 */
+        val HIGHER_TIER_WAIT = 1.seconds
     }
 }
