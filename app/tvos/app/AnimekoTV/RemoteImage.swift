@@ -53,6 +53,13 @@ struct RemoteImageKey: Hashable {
 final class RemoteImageLoader {
     static let shared = RemoteImageLoader()
 
+    /// 每个地址缩小后的图片, 足够保留很长的列表中的所有封面. 滚动回来时先显示它, 再从磁盘缓存读取清晰的图片
+    private let previews: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.totalCostLimit = 100 << 20
+        return cache
+    }()
+
     /// 每个地址解码后的图片, 约 160 张列表中的封面. 系统内存不足时会自动清除
     private let images: NSCache<NSString, CachedImage> = {
         let cache = NSCache<NSString, CachedImage>()
@@ -60,16 +67,19 @@ final class RemoteImageLoader {
         return cache
     }()
 
+    private static let previewPixelLength: CGFloat = 240
+
     private var loadingTasks: [RemoteImageKey: Task<UIImage?, Error>] = [:]
     /// 服务器上没有的图片, 不需要预先加载
     private var missingURLs: Set<String> = []
 
-    /// 与其他平台相同, 磁盘缓存为 100 MB, 按地址缓存, 不检查是否过期
+    /// 按地址缓存, 不检查是否过期. 超过容量时 `URLCache` 可能清除所有图片, 因此容量必须足够保存所有收藏的封面.
+    /// 系统空间不足时会自动清除
     private let session: URLSession = {
         let configuration = URLSessionConfiguration.default
         configuration.urlCache = URLCache(
             memoryCapacity: 0,
-            diskCapacity: 100 << 20,
+            diskCapacity: 1 << 30,
             directory: URL.cachesDirectory.appending(path: "images")
         )
         configuration.requestCachePolicy = .returnCacheDataElseLoad
@@ -81,7 +91,9 @@ final class RemoteImageLoader {
     private init() {}
 
     /// 可能比需要的小
-    func cachedImage(_ url: String) -> UIImage? { images.object(forKey: url as NSString)?.image }
+    func cachedImage(_ url: String) -> UIImage? {
+        images.object(forKey: url as NSString)?.image ?? previews.object(forKey: url as NSString)
+    }
 
     /// 网络或服务器出错时一直重试, 直到加载成功或当前任务取消.
     ///
@@ -106,7 +118,7 @@ final class RemoteImageLoader {
 
     /// 预先加载即将显示的图片. 失败时不重试, 显示时会再次加载.
     func prefetch(_ urls: some Sequence<String>) {
-        for url in urls where cachedImage(url) == nil && !missingURLs.contains(url) {
+        for url in urls where images.object(forKey: url as NSString) == nil && !missingURLs.contains(url) {
             _ = loadingTask(RemoteImageKey(url: url))
         }
     }
@@ -137,7 +149,11 @@ final class RemoteImageLoader {
             return nil
         }
         let cached = CachedImage(image: image, maxPixelLength: key.maxPixelLength)
-        images.setObject(cached, forKey: key.url as NSString, cost: image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0)
+        images.setObject(cached, forKey: key.url as NSString, cost: image.decodedSize)
+        if previews.object(forKey: key.url as NSString) == nil,
+           let preview = await image.byPreparingThumbnail(ofSize: image.size.fitting(Self.previewPixelLength)) {
+            previews.setObject(preview, forKey: key.url as NSString, cost: preview.decodedSize)
+        }
         return image
     }
 
@@ -166,6 +182,11 @@ private final class CachedImage {
         self.image = image
         self.maxPixelLength = maxPixelLength
     }
+}
+
+private extension UIImage {
+    /// 解码后占用的字节数
+    var decodedSize: Int { cgImage.map { $0.bytesPerRow * $0.height } ?? 0 }
 }
 
 extension CGSize {
