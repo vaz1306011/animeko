@@ -45,7 +45,7 @@ class PreparedPlayback internal constructor(
     val media: Media,
     internal val provider: MediaDataProvider<MediaData>,
     internal val video: Video?,
-    private val startPositionMillis: Long,
+    internal val startPositionMillis: Long,
 ) : AutoCloseable {
     internal class Video(
         val source: UriMediaData,
@@ -161,7 +161,7 @@ class PlaybackPreparation(
             val playback = current?.takeIf { handedOff.compareAndSet(it, null) }?.playback
             val video = playback?.video
             if (video != null && video.source.uri == data.uri && video.source.headers == data.headers &&
-                video.options == options
+                video.options == options && playback.startPositionMillis == (startPositionHintMillis ?: 0)
             ) return video.result
             playback?.close()
             return preparerDelegate.prepare(data, options, startPositionHintMillis)
