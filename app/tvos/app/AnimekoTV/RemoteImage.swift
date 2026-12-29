@@ -17,7 +17,7 @@ struct RemoteImage: View {
     let url: String
     var isBlurred = false
     /// 图片较长的一边的最大像素数, 默认足够显示列表中的封面
-    var maxPixelLength: CGFloat = 800
+    var maxPixelLength = RemoteImageKey.defaultMaxPixelLength
 
     @State private var loaded: (key: RemoteImageKey, image: UIImage)?
 
@@ -42,8 +42,10 @@ struct RemoteImage: View {
 }
 
 struct RemoteImageKey: Hashable {
+    static let defaultMaxPixelLength: CGFloat = 800
+
     let url: String
-    let maxPixelLength: CGFloat
+    var maxPixelLength = defaultMaxPixelLength
 }
 
 /// 下载图片, 并缓存解码后的图片和下载的文件.
@@ -59,6 +61,8 @@ final class RemoteImageLoader {
     }()
 
     private var loadingTasks: [RemoteImageKey: Task<UIImage?, Error>] = [:]
+    /// 服务器上没有的图片, 不需要预先加载
+    private var missingURLs: Set<String> = []
 
     /// 与其他平台相同, 磁盘缓存为 100 MB, 按地址缓存, 不检查是否过期
     private let session: URLSession = {
@@ -100,12 +104,24 @@ final class RemoteImageLoader {
         return nil
     }
 
+    /// 预先加载即将显示的图片. 失败时不重试, 显示时会再次加载.
+    func prefetch(_ urls: some Sequence<String>) {
+        for url in urls where cachedImage(url) == nil && !missingURLs.contains(url) {
+            _ = loadingTask(RemoteImageKey(url: url))
+        }
+    }
+
     /// 加载一次图片, 同时显示的相同图片只加载一次. 图片离开屏幕后仍会完成并写入缓存, 滚动回来时不需要重新加载.
     private func loadingTask(_ key: RemoteImageKey) -> Task<UIImage?, Error> {
         if let task = loadingTasks[key] { return task }
         let task = Task {
             defer { loadingTasks[key] = nil }
-            return try await load(key)
+            do {
+                return try await load(key)
+            } catch let error as RemoteImageHTTPError where !error.isTemporary {
+                missingURLs.insert(key.url)
+                throw error
+            }
         }
         loadingTasks[key] = task
         return task

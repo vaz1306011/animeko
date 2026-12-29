@@ -151,6 +151,15 @@ struct SubjectCard: View {
     }
 }
 
+extension [TvSubject] {
+    /// 条目显示时预先加载之后约 5 行的封面, 使滚动时不会先显示占位背景.
+    @MainActor
+    func prefetchCovers(after subject: TvSubject) {
+        guard let index = firstIndex(where: { $0.id == subject.id }) else { return }
+        RemoteImageLoader.shared.prefetch(self[(index + 1)...].prefix(30).map(\.imageUrl))
+    }
+}
+
 /// 带标题的横向条目列表.
 struct SubjectRow<Content: View>: View {
     let title: String
@@ -185,7 +194,10 @@ struct SubjectGrid: View {
             LazyVGrid(columns: columns, spacing: 48) {
                 ForEach(items, id: \.id) { subject in
                     SubjectCard(subject: subject, open: open)
-                        .onAppear { onItemShown(subject.id) }
+                        .onAppear {
+                            onItemShown(subject.id)
+                            items.prefetchCovers(after: subject)
+                        }
                 }
             }
             LoadStatusView(isLoading: page?.isLoading ?? true, error: page?.error, retry: retry)
