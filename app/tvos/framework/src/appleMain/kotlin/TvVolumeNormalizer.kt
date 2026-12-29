@@ -32,7 +32,7 @@ import kotlin.time.Duration.Companion.milliseconds
  * 使不同番剧和数据源的音量一致: 由 [MediaLoudnessMeter] 估计每个视频的响度, 再调整播放器的音量.
  *
  * 同一个视频内使用固定的音量, 因此不改变其中安静和响亮部分的差别.
- * 得到结果之前, 或无法估计时, 使用上一个视频的音量.
+ * 得到结果之前使用上一个视频的音量, 无法估计时恢复原来的音量.
  */
 internal class TvVolumeNormalizer(
     koin: Koin,
@@ -52,8 +52,10 @@ internal class TvVolumeNormalizer(
             // 开始播放前就设置, 避免开头的音量突然变化
             if (data == null) controller.setVolume(latestVolume) else controller.fadeTo(latestVolume)
             if (data !is UriMediaData) return@collectLatest
+            var isMeasured = false
             try {
                 meter.measure(data, beforeSample = ::awaitSmoothPlayback).collectLatest { loudness ->
+                    isMeasured = true
                     latestVolume = normalizationVolume(loudness)
                     logger.info { "Loudness: $loudness LUFS, volume: $latestVolume" }
                     controller.fadeTo(latestVolume)
@@ -62,6 +64,10 @@ internal class TvVolumeNormalizer(
                 throw e
             } catch (e: Exception) {
                 logger.warn(e) { "Failed to measure loudness" }
+            }
+            if (!isMeasured) {
+                latestVolume = 1f
+                controller.fadeTo(latestVolume)
             }
         }
     }
