@@ -387,13 +387,14 @@ final class EpisodePlayerModel {
     }
 
     private func loadDanmaku(episodeID: Int32) {
-        guard let application, let route, let player else { return }
+        guard let application, let route, let player, let playback else { return }
         danmakuLoader?.close()
         danmakuCount = nil
         danmakuView.repopulate([], playTimeMillis: 0)
         danmakuLoader = TvDanmakuLoader(
             application: application,
             player: player,
+            playback: playback,
             subjectId: route.subjectID,
             episodeId: episodeID,
             onConfig: { [danmakuView] config in

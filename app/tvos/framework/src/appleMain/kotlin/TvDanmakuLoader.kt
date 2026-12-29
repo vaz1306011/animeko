@@ -97,6 +97,7 @@ enum class TvDanmakuMatchResult {
  *
  * 必须在主线程创建, 所有回调都在主线程执行. 加载失败时会一直重试, 因此网络恢复后能自动显示弹幕.
  *
+ * @param playback 正在播放 [episodeId]. 弹弹play 无法按标题匹配时, 使用其中选择的资源的标题匹配
  * @param onConfig 弹幕设置变化时调用, 首次调用可能晚于其他回调中的弹幕
  * @param onCount 加载到的弹幕总数变化时调用
  * @param onAdd 播放到一条弹幕时调用
@@ -105,6 +106,7 @@ enum class TvDanmakuMatchResult {
 class TvDanmakuLoader(
     application: TvApplication,
     player: TvPlayer,
+    playback: TvEpisodePlayback,
     private val subjectId: Int,
     private val episodeId: Int,
     onConfig: (TvDanmakuConfig) -> Unit,
@@ -127,7 +129,7 @@ class TvDanmakuLoader(
     @OptIn(ExperimentalCoroutinesApi::class)
     private val loader = EpisodeDanmakuLoader(
         player = player.mediampPlayer,
-        selectedMedia = flowOf(null),
+        selectedMedia = playback.selectedMedia,
         bundleFlow = reloadCount.flatMapLatest { count ->
             flow<SubjectEpisodeInfoBundle?> {
                 // 上游忽略连续的相同剧集, 先发出 null 才会重新请求

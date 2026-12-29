@@ -186,6 +186,12 @@ class TvEpisodePlayback(
         sharingStarted = SharingStarted.WhileSubscribed(5_000),
     )
 
+    /** 当前剧集选择的资源 */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    internal val selectedMedia: Flow<Media?> = playState.episodeSessionFlow
+        .flatMapLatest { it.fetchSelectFlow }
+        .flatMapLatest { it?.mediaSelector?.selected ?: flowOf(null) }
+
     private val callbackJob: Job
     private val preloadJob: Job
 
