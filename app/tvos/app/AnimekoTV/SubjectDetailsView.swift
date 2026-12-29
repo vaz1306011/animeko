@@ -187,7 +187,7 @@ struct SubjectDetailsView: View {
     @ViewBuilder
     private var backdrop: some View {
         if let url = model.details?.backdropUrl {
-            RemoteImage(url: url)
+            RemoteImage(url: url, maxPixelLength: 3840)
                 .overlay(.background.opacity(0.75))
                 .ignoresSafeArea()
         }

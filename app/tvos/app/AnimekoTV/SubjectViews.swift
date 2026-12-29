@@ -99,22 +99,6 @@ private struct RefreshStatusModifier: ViewModifier {
     }
 }
 
-/// 加载网络图片, 加载前和失败时显示占位背景.
-struct RemoteImage: View {
-    let url: String
-    var isBlurred = false
-
-    var body: some View {
-        AsyncImage(url: URL(string: url)) { phase in
-            if let image = phase.image {
-                image.resizable().scaledToFill().blur(radius: isBlurred ? 40 : 0, opaque: true)
-            } else {
-                Rectangle().fill(.quaternary)
-            }
-        }
-    }
-}
-
 struct ProgressBar: View {
     let progress: Float
 
@@ -135,14 +119,17 @@ struct SubjectCard: View {
 
     let subject: TvSubject
     var caption: String?
+    /// 不在 `NavigationStack` 的视图层级中时, 用于打开详情
+    var open: ((SubjectRoute) -> Void)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            NavigationLink(value: SubjectRoute(subject)) {
-                RemoteImage(url: subject.imageUrl, isBlurred: subject.isImageBlurred)
-                    .frame(width: Self.width, height: Self.width * 1.42)
-                    .clipped()
-                    .accessibilityLabel(subject.name)
+            Group {
+                if let open {
+                    Button { open(SubjectRoute(subject)) } label: { cover }
+                } else {
+                    NavigationLink(value: SubjectRoute(subject)) { cover }
+                }
             }
             .buttonStyle(.card)
             VStack(alignment: .leading, spacing: 4) {
@@ -154,6 +141,13 @@ struct SubjectCard: View {
             .font(.caption)
             .frame(width: Self.width, alignment: .leading)
         }
+    }
+
+    private var cover: some View {
+        RemoteImage(url: subject.imageUrl, isBlurred: subject.isImageBlurred)
+            .frame(width: Self.width, height: Self.width * 1.42)
+            .clipped()
+            .accessibilityLabel(subject.name)
     }
 }
 
@@ -180,6 +174,8 @@ struct SubjectGrid: View {
     /// 条目显示时以它的 ID 调用, 见 `TvSubjectPager.onItemShown`
     let onItemShown: (Int32) -> Void
     let retry: () -> Void
+    /// 见 `SubjectCard.open`
+    var open: ((SubjectRoute) -> Void)?
 
     private let columns = [GridItem(.adaptive(minimum: SubjectCard.width), spacing: 48, alignment: .top)]
 
@@ -188,7 +184,7 @@ struct SubjectGrid: View {
         VStack(spacing: 40) {
             LazyVGrid(columns: columns, spacing: 48) {
                 ForEach(items, id: \.id) { subject in
-                    SubjectCard(subject: subject)
+                    SubjectCard(subject: subject, open: open)
                         .onAppear { onItemShown(subject.id) }
                 }
             }

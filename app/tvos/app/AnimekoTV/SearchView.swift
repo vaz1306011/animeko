@@ -9,6 +9,7 @@
 
 import AnimekoKit
 import SwiftUI
+import UIKit
 
 @MainActor
 @Observable
@@ -91,8 +92,69 @@ final class SearchModel {
 
 struct SearchView: View {
     let model: SearchModel
+    let open: (SubjectRoute) -> Void
 
-    @State private var text = ""
+    var body: some View {
+        SearchController(model: model, open: open)
+            .ignoresSafeArea()
+            .refreshStatus(isRefreshing: model.isRefreshing, error: model.refreshError)
+    }
+}
+
+/// 系统的搜索框和键盘.
+///
+/// 在 tvOS 上, SwiftUI 的 `searchable` 会在每次输入后立即确认正在组字的内容, 注音等输入法因此无法选字,
+/// 所以直接使用 `UISearchController`.
+private struct SearchController: UIViewControllerRepresentable {
+    let model: SearchModel
+    let open: (SubjectRoute) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(model: model) }
+
+    func makeUIViewController(context: Context) -> UISearchContainerViewController {
+        let results = UIHostingController(rootView: SearchResults(model: model, open: open))
+        let controller = UISearchController(searchResultsController: results)
+        controller.searchResultsUpdater = context.coordinator
+        controller.searchBar.placeholder = "搜索番剧"
+        return UISearchContainerViewController(searchController: controller)
+    }
+
+    func updateUIViewController(_ controller: UISearchContainerViewController, context: Context) {}
+
+    static func dismantleUIViewController(_ controller: UISearchContainerViewController, coordinator: Coordinator) {
+        coordinator.cancel()
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, UISearchResultsUpdating {
+        private let model: SearchModel
+        private var text = ""
+        private var pending: Task<Void, Never>?
+
+        init(model: SearchModel) {
+            self.model = model
+        }
+
+        func updateSearchResults(for searchController: UISearchController) {
+            // 焦点变化时也会调用
+            let newText = searchController.searchBar.text ?? ""
+            guard newText != text else { return }
+            text = newText
+            pending?.cancel()
+            pending = Task { [model] in
+                // 停止输入后才搜索
+                try? await Task.sleep(for: .milliseconds(500))
+                if !Task.isCancelled { model.search(newText) }
+            }
+        }
+
+        func cancel() { pending?.cancel() }
+    }
+}
+
+private struct SearchResults: View {
+    let model: SearchModel
+    let open: (SubjectRoute) -> Void
 
     var body: some View {
         ScrollView {
@@ -100,7 +162,7 @@ struct SearchView: View {
                 if page.hasNoResults {
                     Text("没有找到相关条目").foregroundStyle(.secondary).padding(40)
                 } else {
-                    SubjectGrid(page: page, onItemShown: model.onItemShown, retry: model.retry)
+                    SubjectGrid(page: page, onItemShown: model.onItemShown, retry: model.retry, open: open)
                         .padding(.vertical, 40)
                 }
             }
@@ -108,12 +170,5 @@ struct SearchView: View {
         .scrollClipDisabled()
         // 只在焦点位于搜索结果时有效, 不影响系统键盘
         .onPlayPauseCommand { model.refresh() }
-        .searchable(text: $text, prompt: "搜索番剧")
-        .refreshStatus(isRefreshing: model.isRefreshing, error: model.refreshError)
-        .task(id: text) {
-            // 停止输入后才搜索
-            try? await Task.sleep(for: .milliseconds(500))
-            if !Task.isCancelled { model.search(text) }
-        }
     }
 }
