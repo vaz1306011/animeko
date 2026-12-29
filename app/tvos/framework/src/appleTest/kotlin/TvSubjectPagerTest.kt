@@ -41,6 +41,9 @@ class TvSubjectPagerTest {
     private var server = (1..300).toList()
     private var database = emptyList<Int>()
     private var isOffline = false
+
+    /** 保存一页之后, 加载结束之前的时间 */
+    private var finishDelay = 0.milliseconds
     private val sources = InvalidatingPagingSourceFactory { Source(database) }
     private val updates = mutableListOf<TvSubjectPage>()
 
@@ -75,6 +78,7 @@ class TvSubjectPagerTest {
             delay(5.milliseconds)
             val page = server.drop(offset).take(state.config.pageSize)
             save((database + page).distinct())
+            delay(finishDelay)
             return MediatorResult.Success(endOfPaginationReached = page.size < state.config.pageSize)
         }
     }
@@ -163,6 +167,16 @@ class TvSubjectPagerTest {
         assertTrue(ids.size in 230..300, "${ids.size}")
         updates.subList(0, before - 1).clear()
         assertEquals(1, refreshingPeriods())
+    }
+
+    @Test
+    fun `keeps loading when the database is read before the page finishes`() = runPagerTest { pager ->
+        finishDelay = 20.milliseconds
+        pager.scrollTo(200)
+        pager.refresh()
+        delay(50.milliseconds)
+        awaitIdle()
+        assertTrue(ids.size >= 200, "${ids.size}")
     }
 
     @Test
