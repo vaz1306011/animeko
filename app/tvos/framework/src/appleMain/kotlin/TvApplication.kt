@@ -25,6 +25,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.io.files.SystemFileSystem
 import me.him188.ani.app.data.network.AniApiProvider
+import me.him188.ani.app.data.network.RemoteSubjectService
+import me.him188.ani.app.data.network.SubjectService
 import me.him188.ani.app.data.network.danmaku.AniDandanplayPoolSource
 import me.him188.ani.app.data.persistent.dataStores
 import me.him188.ani.app.data.persistent.database.AniDatabase
@@ -158,6 +160,8 @@ private fun FeatureFlagManager.isDanmakuServerPoolEnabled(): Boolean =
     config(FeatureFlag.DANMAKU_SERVER_POOL).boolean("enabled", true)
 
 private fun getTvosModules(context: IosContext, scope: CoroutineScope) = module {
+    single { TvSubjectService(RemoteSubjectService(get<AniApiProvider>().subjectApi, sessionManager = get())) }
+    single<SubjectService> { get<TvSubjectService>() }
     single<PermissionManager> { GrantedPermissionManager }
     single<CaptchaBrowserFactory> { UnsupportedCaptchaBrowserFactory }
     single<ImageCaptchaRecognizer> { UnsupportedImageCaptchaRecognizer }

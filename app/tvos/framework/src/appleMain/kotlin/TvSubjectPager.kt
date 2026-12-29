@@ -144,7 +144,7 @@ internal class SubjectPagingWindow {
     fun reload() = state.update { it.copy(generation = it.generation + 1) }
 
     private companion object {
-        private const val PAGE_SIZE = 30
+        private const val PAGE_SIZE = CollectionPageLoader.PAGE_SIZE
         private const val INITIAL_SIZE = 90
         private const val STEP = 60
     }
@@ -155,6 +155,7 @@ internal class SubjectPagingWindow {
  *
  * 必须在主线程使用, 回调也在主线程执行.
  *
+ * @param onRefresh 刷新前以需要重新加载的数量调用
  * @param window [pages] 由数据库提供时, 从第一个条目开始读取的数量. 接近末尾时增加, 见 [SubjectPagingWindow]
  */
 class TvSubjectPager internal constructor(
@@ -162,6 +163,7 @@ class TvSubjectPager internal constructor(
     name: String,
     private val pages: Flow<PagingData<TvSubject>>,
     private val window: SubjectPagingWindow? = null,
+    private val onRefresh: (count: Int) -> Unit = {},
     private val onUpdate: (TvSubjectPage) -> Unit,
 ) {
     private val scope: CoroutineScope = parentScope.childScope() + Dispatchers.Main
@@ -250,6 +252,8 @@ class TvSubjectPager internal constructor(
     fun retry() = if (pagesError != null) restart() else presenter.retry()
 
     fun refresh() {
+        // 服务器翻页时可能有重复的条目, 因此多加载一页
+        onRefresh(reloadCount() + CollectionPageLoader.PAGE_SIZE)
         when {
             pagesError != null -> restart()
             isPagerChanging -> isRefreshPending = true
