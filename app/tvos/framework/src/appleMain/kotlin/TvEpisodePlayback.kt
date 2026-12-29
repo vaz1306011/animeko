@@ -112,8 +112,8 @@ class TvEpisodePlaybackState(
     val options: List<TvMediaOption>,
     /** 没有选择时为 `null` */
     val selectedOptionId: String?,
-    /** 是否为这部番剧手动选择过数据源. 之后播放时总是优先使用它 */
-    val hasManualSource: Boolean,
+    /** 为这部番剧手动选择的数据源的名称, 播放时总是优先使用它. 自动选源时为 `null` */
+    val manualSourceName: String?,
     /** 正在等待的手动选择过的数据源的名称. 它没有资源时为 `null`, 此时使用其他数据源 */
     val pendingManualSourceName: String?,
     /** 选择的资源是否来自手动选择过的数据源 */
@@ -349,7 +349,7 @@ class TvEpisodePlayback(
         val totalSourceCount: Int,
         /** 是否已经查询完毕, 并且自动选源已经结束 */
         val isCompleted: Boolean,
-        val hasManualSource: Boolean,
+        val manualSourceName: String?,
         val pendingManualSourceName: String?,
         val isManualSourceSelected: Boolean,
     )
@@ -370,7 +370,7 @@ class TvEpisodePlayback(
             return observeManualSource(emptyList()).map { manual ->
                 MediaState(
                     emptyList(), null, 0, 0, isCompleted = false,
-                    hasManualSource = manual != null, pendingManualSourceName = null, isManualSourceSelected = false,
+                    manualSourceName = manual?.id, pendingManualSourceName = null, isManualSourceSelected = false,
                 )
             }
         }
@@ -412,7 +412,8 @@ class TvEpisodePlayback(
                 completedSourceCount = completed,
                 totalSourceCount = sources.size,
                 isCompleted = sources.isEmpty() || (completed == sources.size && isAutoSelectFinished),
-                hasManualSource = manual != null,
+                // 数据源已经删除时没有名称
+                manualSourceName = manual?.let { sourceNames[it.id] ?: it.id },
                 pendingManualSourceName = if (isManualSourcePending) manual?.let { sourceNames[it.id] } else null,
                 isManualSourceSelected = manual != null && selected?.mediaSourceId == manual.id,
             )
@@ -450,7 +451,7 @@ class TvEpisodePlayback(
         },
         options = media.options,
         selectedOptionId = media.selectedId,
-        hasManualSource = media.hasManualSource,
+        manualSourceName = media.manualSourceName,
         pendingManualSourceName = media.pendingManualSourceName,
         isManualSourceSelected = media.isManualSourceSelected,
         completedSourceCount = media.completedSourceCount,

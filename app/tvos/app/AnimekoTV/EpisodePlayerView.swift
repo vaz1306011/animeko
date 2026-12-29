@@ -962,23 +962,45 @@ private struct SourcePickerView: View {
     var body: some View {
         NavigationStack {
             List {
-                if state?.hasManualSource == true {
-                    Button {
-                        clearManualSource()
-                        dismiss()
-                    } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("取消手动选择")
-                            Text("这部番剧恢复自动选源，不影响正在播放的视频")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
+                if let state { automaticRow(state) }
                 optionList
             }
             .navigationTitle("数据源")
         }
+    }
+
+    /// 正在播放的资源是否由自动选源得到. 手动选择的数据源没有可以播放的资源时, 也会自动使用其他数据源
+    private var isAutomatic: Bool {
+        guard let state, state.manualSourceName != nil else { return true }
+        return state.selectedOption != nil && !state.isManualSourceSelected
+    }
+
+    /// 总是在第一行. 选中的是下方的资源时, 表示手动选择
+    private func automaticRow(_ state: TvEpisodePlaybackState) -> some View {
+        Button {
+            if state.manualSourceName != nil { clearManualSource() }
+            dismiss()
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("自动")
+                    Text(automaticMessage(state)).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if isAutomatic { Image(systemName: "checkmark") }
+            }
+        }
+    }
+
+    private func automaticMessage(_ state: TvEpisodePlaybackState) -> String {
+        guard isAutomatic else { return "恢复自动选源，不影响正在播放的视频" }
+        guard let option = state.selectedOption else { return "使用最先可以播放的资源" }
+        let current = [option.sourceName, option.alliance, option.resolution]
+            .filter { !$0.isEmpty }.joined(separator: " · ")
+        if let manualSource = state.manualSourceName {
+            return "手动选择的 \(manualSource) 无法使用，正在使用 \(current)"
+        }
+        return "正在使用 \(current)"
     }
 
     private var optionList: some View {
@@ -997,7 +1019,7 @@ private struct SourcePickerView: View {
                             .lineLimit(1)
                     }
                     Spacer()
-                    if option.id == state?.selectedOptionId { Image(systemName: "checkmark") }
+                    if !isAutomatic, option.id == state?.selectedOptionId { Image(systemName: "checkmark") }
                 }
             }
         }
