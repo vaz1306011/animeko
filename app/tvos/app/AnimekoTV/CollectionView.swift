@@ -23,6 +23,11 @@ final class CollectionModel {
     private var pager: TvSubjectPager?
     @ObservationIgnored
     private var countsObserver: TvCollectionCountsObserver?
+    /// 各分类上次加载的条目, 切换分类时先显示它们
+    @ObservationIgnored
+    private var loadedPages: [TvCollectionType: TvSubjectPage] = [:]
+    @ObservationIgnored
+    private var nsfwSettings: TvNsfwSettings?
 
     init(application: TvApplication) {
         self.application = application
@@ -32,6 +37,10 @@ final class CollectionModel {
         guard pager == nil else { return }
         select(type)
         observeCounts()
+        // 保留的条目使用之前的显示方式, 可能包含需要隐藏或模糊的条目
+        nsfwSettings = TvNsfwSettings(application: application) { [weak self] _ in
+            MainActor.assumeIsolated { self?.loadedPages.removeAll() }
+        }
     }
 
     /// 重新加载当前分类和各分类的数量, 完成前保留之前的内容. 没有登录时不做任何事.
@@ -53,9 +62,20 @@ final class CollectionModel {
         guard pager == nil || type != self.type else { return }
         self.type = type
         pager?.close()
-        page = nil
+        page = loadedPages[type]
         pager = TvSubjectCatalog(application: application).collection(type: type) { [weak self] page in
-            MainActor.assumeIsolated { self?.page = page }
+            MainActor.assumeIsolated { self?.update(page, of: type) }
+        }
+    }
+
+    private func update(_ page: TvSubjectPage, of type: TvCollectionType) {
+        // 还没有读取到条目时, 继续显示上次的条目
+        if page.items.isEmpty, page.isLoading, loadedPages[type] != nil { return }
+        self.page = page
+        if page.items.isEmpty {
+            loadedPages[type] = nil
+        } else if !page.isRefreshing, page.error == nil {
+            loadedPages[type] = page
         }
     }
 
