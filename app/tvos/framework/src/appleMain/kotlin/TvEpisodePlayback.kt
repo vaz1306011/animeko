@@ -162,6 +162,9 @@ class TvEpisodePlayback(
     /** 只有声音而没有画面, 因此已经停止播放的资源. 开始加载资源后为 `null` */
     private val noPictureMediaId = MutableStateFlow<String?>(null)
 
+    /** 本次播放中最近一次手动选择的资源 */
+    private val manualMediaId = MutableStateFlow<String?>(null)
+
     private val playState = EpisodeFetchSelectPlayState(
         subjectId = subjectId,
         initialEpisodeId = episodeId,
@@ -173,7 +176,7 @@ class TvEpisodePlayback(
             MarkAsWatchedExtension,
             SwitchNextEpisodeExtension.Factory { nextEpisodeFlow(subjectId, it).first() },
             SwitchMediaOnPlayerErrorExtension,
-            SwitchMediaOnNoPictureExtension.Factory(noPictureMediaId),
+            SwitchMediaOnNoPictureExtension.Factory(noPictureMediaId, manualMediaId),
             AutoSelectExtension,
             SaveMediaPreferenceExtension,
             ObserveWebMediaSourcePreferenceExtension,
@@ -243,6 +246,7 @@ class TvEpisodePlayback(
 
     /** 选择资源, 从当前进度继续播放. 会记住此选择, 之后总是优先使用相同的数据源, 直到 [clearManualSource]. */
     fun selectOption(option: TvMediaOption) {
+        manualMediaId.value = option.id
         backgroundScope.launch {
             val selector = playState.episodeSessionFlow.value.fetchSelectFlow.first()?.mediaSelector ?: return@launch
             selector.select(option.media)
