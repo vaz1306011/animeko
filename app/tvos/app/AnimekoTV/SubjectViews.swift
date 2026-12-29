@@ -185,6 +185,8 @@ struct SubjectGrid: View {
     let retry: () -> Void
     /// 见 `SubjectCard.open`
     var open: ((SubjectRoute) -> Void)?
+    /// 获得焦点的条目的 ID
+    var focus: FocusState<Int32?>.Binding?
 
     private let columns = [GridItem(.adaptive(minimum: SubjectCard.width), spacing: 48, alignment: .top)]
 
@@ -194,6 +196,7 @@ struct SubjectGrid: View {
             LazyVGrid(columns: columns, spacing: 48) {
                 ForEach(items, id: \.id) { subject in
                     SubjectCard(subject: subject, open: open)
+                        .subjectFocus(focus, id: subject.id)
                         .onAppear {
                             onItemShown(subject.id)
                             items.prefetchCovers(after: subject)
@@ -203,6 +206,13 @@ struct SubjectGrid: View {
             LoadStatusView(isLoading: page?.isLoading ?? true, error: page?.error, retry: retry)
         }
         .focusSection()
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func subjectFocus(_ binding: FocusState<Int32?>.Binding?, id: Int32) -> some View {
+        if let binding { focused(binding, equals: id) } else { self }
     }
 }
 

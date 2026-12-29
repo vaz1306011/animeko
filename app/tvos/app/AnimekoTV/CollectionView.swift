@@ -14,39 +14,32 @@ import SwiftUI
 @Observable
 final class CollectionModel {
     private(set) var type: TvCollectionType = .doing
-    private(set) var page: TvSubjectPage?
+    /// 打开过的分类. 切换分类后保留, 使切换回来时可以从之前的位置继续浏览
+    private(set) var lists: [CollectionList] = []
     private(set) var counts: TvCollectionCounts?
 
     @ObservationIgnored
     private let application: TvApplication
     @ObservationIgnored
-    private var pager: TvSubjectPager?
-    @ObservationIgnored
     private var countsObserver: TvCollectionCountsObserver?
-    /// 各分类上次加载的条目, 切换分类时先显示它们
-    @ObservationIgnored
-    private var loadedPages: [TvCollectionType: TvSubjectPage] = [:]
-    @ObservationIgnored
-    private var nsfwSettings: TvNsfwSettings?
+
+    /// 当前分类的条目, 没有登录时为 nil
+    var current: CollectionList? { lists.first { $0.type == type } }
 
     init(application: TvApplication) {
         self.application = application
     }
 
     func start() {
-        guard pager == nil else { return }
+        guard lists.isEmpty else { return }
         select(type)
         observeCounts()
-        // 保留的条目使用之前的显示方式, 可能包含需要隐藏或模糊的条目
-        nsfwSettings = TvNsfwSettings(application: application) { [weak self] _ in
-            MainActor.assumeIsolated { self?.loadedPages.removeAll() }
-        }
     }
 
     /// 重新加载当前分类和各分类的数量, 完成前保留之前的内容. 没有登录时不做任何事.
     func refresh() {
-        guard let pager, page?.isRefreshing != true else { return }
-        pager.refresh()
+        guard let current, current.page?.isRefreshing != true else { return }
+        current.refresh()
         observeCounts()
     }
 
@@ -59,25 +52,31 @@ final class CollectionModel {
     }
 
     func select(_ type: TvCollectionType) {
-        guard pager == nil || type != self.type else { return }
         self.type = type
-        pager?.close()
-        page = loadedPages[type]
+        if current == nil {
+            lists.append(CollectionList(application: application, type: type))
+        }
+    }
+}
+
+/// 一个分类中的条目.
+@MainActor
+@Observable
+final class CollectionList: Identifiable {
+    let type: TvCollectionType
+    private(set) var page: TvSubjectPage?
+
+    @ObservationIgnored
+    private var pager: TvSubjectPager?
+
+    init(application: TvApplication, type: TvCollectionType) {
+        self.type = type
         pager = TvSubjectCatalog(application: application).collection(type: type) { [weak self] page in
-            MainActor.assumeIsolated { self?.update(page, of: type) }
+            MainActor.assumeIsolated { self?.page = page }
         }
     }
 
-    private func update(_ page: TvSubjectPage, of type: TvCollectionType) {
-        // 还没有读取到条目时, 继续显示上次的条目
-        if page.items.isEmpty, page.isLoading, loadedPages[type] != nil { return }
-        self.page = page
-        if page.items.isEmpty {
-            loadedPages[type] = nil
-        } else if !page.isRefreshing, page.error == nil {
-            loadedPages[type] = page
-        }
-    }
+    func refresh() { pager?.refresh() }
 
     func onItemShown(_ subjectID: Int32) { pager?.onItemShown(subjectId: subjectID) }
 
@@ -90,40 +89,52 @@ struct CollectionView: View {
     let isLoggedIn: Bool
 
     @FocusState private var isTypePickerFocused: Bool
+    @FocusState private var isListFocused: Bool
 
     private static let types: [TvCollectionType] = [.dropped, .wish, .doing, .onHold, .done]
 
+    /// 隐藏标签栏后, 内容向上移动的距离
+    private static let tabBarHeight: CGFloat = 130
+
     var body: some View {
         if isLoggedIn {
-            ScrollView {
-                VStack(spacing: 40) {
-                    Picker("收藏", selection: Binding(get: { model.type }, set: { model.select($0) })) {
-                        ForEach(Self.types, id: \.self) { type in
-                            Text(label(type)).tag(type)
-                        }
+            // 分类固定在列表上方, 从列表返回到分类时不需要滚动, 因此列表保持在原来的位置
+            VStack(spacing: 0) {
+                Picker("收藏", selection: Binding(get: { model.type }, set: { model.select($0) })) {
+                    ForEach(Self.types, id: \.self) { type in
+                        Text(label(type)).tag(type)
                     }
-                    .pickerStyle(.segmented)
-                    .focused($isTypePickerFocused)
-                    // 切换时两个分类的内容重叠在一起淡入淡出
-                    ZStack(alignment: .top) {
-                        VStack {
-                            if let page = model.page, page.hasNoResults {
-                                Text("没有\(model.type.label)的条目").foregroundStyle(.secondary).padding(40)
-                            } else {
-                                SubjectGrid(page: model.page, onItemShown: model.onItemShown, retry: model.retry)
-                            }
-                        }
-                        .id(model.type)
-                        .transition(.opacity)
-                    }
-                    .animation(.easeInOut(duration: 0.2), value: model.type)
-                    // 先返回到分类, 再次按返回键才到标签栏
-                    .onExitCommand { isTypePickerFocused = true }
                 }
-                .padding(.vertical, 40)
+                .pickerStyle(.segmented)
+                .focused($isTypePickerFocused)
+                .padding(.top, 40)
+                // 标签栏隐藏时, 滚动区域会延伸到屏幕顶部. 分类必须在它上方才能获得焦点
+                .zIndex(1)
+                // 每个分类有自己的滚动位置. 切换时两个分类重叠在一起淡入淡出
+                ZStack(alignment: .top) {
+                    ForEach(model.lists) { list in
+                        let isSelected = list.type == model.type
+                        CollectionListView(list: list)
+                            .opacity(isSelected ? 1 : 0)
+                            .disabled(!isSelected)
+                            .accessibilityHidden(!isSelected)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // 只裁剪上方, 使封面不会显示在分类后面
+                .mask { Rectangle().padding([.horizontal, .bottom], -100) }
+                .animation(.easeInOut(duration: 0.2), value: model.type)
+                .focused($isListFocused)
+                // 先返回到分类, 再次按返回键才到标签栏
+                .onExitCommand { isTypePickerFocused = true }
             }
-            .scrollClipDisabled()
-            .refreshStatus(isRefreshing: model.page?.isRefreshingItems == true, error: model.page?.error)
+            // 浏览列表时隐藏标签栏, 并使用它的空间显示封面
+            .toolbar(isListFocused ? .hidden : .automatic, for: .tabBar)
+            .padding(.top, isListFocused ? -Self.tabBarHeight : 0)
+            .animation(.easeInOut(duration: 0.25), value: isListFocused)
+            .refreshStatus(
+                isRefreshing: model.current?.page?.isRefreshingItems == true, error: model.current?.page?.error
+            )
             .onAppear { model.start() }
         } else {
             Text("在「我的」登录后可以查看追番")
@@ -135,5 +146,39 @@ struct CollectionView: View {
     private func label(_ type: TvCollectionType) -> String {
         guard let counts = model.counts else { return type.label }
         return "\(type.label) \(counts.get(type: type))"
+    }
+}
+
+private struct CollectionListView: View {
+    let list: CollectionList
+
+    @FocusState private var focusedSubjectID: Int32?
+    /// 焦点离开列表后保留, 使焦点回来时仍在同一个条目
+    @State private var lastSubjectID: Int32?
+
+    var body: some View {
+        ScrollView {
+            Group {
+                if let page = list.page, page.hasNoResults {
+                    Text("没有\(list.type.label)的条目")
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(40)
+                } else {
+                    SubjectGrid(page: list.page, onItemShown: list.onItemShown, retry: list.retry, focus: $focusedSubjectID)
+                }
+            }
+            .padding(.vertical, 40)
+        }
+        .onChange(of: focusedSubjectID) { previousID, id in
+            guard let id else { return }
+            // 从分类向下移动时, 系统选择距离最近的条目, 而不是上次的条目
+            if previousID == nil, let lastSubjectID, lastSubjectID != id,
+               list.page?.items.contains(where: { $0.id == lastSubjectID }) == true {
+                focusedSubjectID = lastSubjectID
+            } else {
+                lastSubjectID = id
+            }
+        }
     }
 }
