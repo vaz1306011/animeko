@@ -390,7 +390,8 @@ internal class ParallelRangeCache(
                 // 之前的部分不需要
                 if (reader == null && index !in background && index in initialChunks && next.first < chunk.progress.value!!.origin) continue
             }
-            if (downloading >= MAX_DOWNLOADS && reader == null) break
+            // 正在读取的分块必须开始下载
+            if (downloading >= MAX_DOWNLOADS && reader == null && index !in background) continue
             // 播放器读取的范围按 WRITE_SIZE 对齐, 可能比画面的开始位置更早
             val start = reader?.let { (it.position % CHUNK_SIZE).toInt() } ?: initialChunks[index] ?: 0
             val origin = start - start % WRITE_SIZE
