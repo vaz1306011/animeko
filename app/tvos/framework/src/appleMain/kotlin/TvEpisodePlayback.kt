@@ -29,6 +29,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import me.him188.ani.app.data.models.episode.displayName
+import me.him188.ani.app.data.repository.media.SelectorMediaSourceEpisodeCacheRepository
 import me.him188.ani.app.data.repository.subject.SubjectCollectionRepository
 import me.him188.ani.app.data.repository.user.SettingsRepository
 import me.him188.ani.app.domain.episode.EpisodeCompletionContext.isKnownCompleted
@@ -291,6 +292,8 @@ class TvEpisodePlayback(
                 session.restartLoad()
                 return@launch
             }
+            // 否则会得到缓存中相同的播放页, 其中的链接可能已经失效
+            koin.get<SelectorMediaSourceEpisodeCacheRepository>().clearByRequestedSubject(subjectId)
             session.fetchSelectFlow.first()?.mediaFetchSession?.mediaSourceResults
                 // restart 会启用已停用的数据源
                 ?.filter { it.state.value !is MediaSourceFetchState.Disabled }
