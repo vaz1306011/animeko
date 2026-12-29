@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
@@ -157,6 +158,7 @@ class TvDanmakuLoader(
                 overrides = overrides.overrides.mapKeys { DanmakuServiceId(it.key) },
             )
         }.distinctUntilChanged(),
+        qualityFilter = settings.danmakuFilterConfig.flow.map { it.qualityFilter }.distinctUntilChanged(),
     )
 
     init {

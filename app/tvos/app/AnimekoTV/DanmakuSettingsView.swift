@@ -41,6 +41,8 @@ final class DanmakuSettingsModel {
         settings?.setEnabled(option: option, enabled: !state.isEnabled(option: option))
     }
 
+    func setQuality(_ quality: TvDanmakuQuality) { settings?.setQuality(quality: quality) }
+
     func reset() { settings?.resetConfig() }
 
     func isValidFilter(_ regex: String) -> Bool { settings?.isValidFilter(regex: regex) ?? false }
@@ -85,6 +87,11 @@ struct DanmakuSettingsView: View {
                 Section("类型") {
                     ForEach(Self.options, id: \.self) { toggle($0, state) }
                 }
+                SettingsPicker(
+                    title: "弹幕质量", systemImage: "line.3.horizontal.decrease.circle",
+                    options: [TvDanmakuQuality.all, .standard, .highOnly], selection: state.quality, text: \.title,
+                    message: \.message, onSelect: model.setQuality
+                )
                 Section("屏蔽规则") { filters(state) }
             }
             .alert("添加屏蔽规则", isPresented: $isAddingFilter) {
@@ -315,6 +322,26 @@ private extension TvDanmakuProperty {
         // 至少显示一行
         case .displayArea where value == 0: "单行"
         default: "\(value)%"
+        }
+    }
+}
+
+private extension TvDanmakuQuality {
+    var title: String {
+        switch self {
+        case .all: "全部"
+        case .standard: "标准"
+        case .highOnly: "精选"
+        default: name
+        }
+    }
+
+    var message: String {
+        switch self {
+        case .all: "不按评分筛选，其他过滤规则仍生效"
+        case .standard: "隐藏低分弹幕，保留未评级弹幕"
+        case .highOnly: "只显示高分弹幕，未评级的也会隐藏"
+        default: ""
         }
     }
 }

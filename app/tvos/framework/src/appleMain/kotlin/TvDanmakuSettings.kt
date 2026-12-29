@@ -17,6 +17,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import me.him188.ani.app.data.models.danmaku.DanmakuQualityFilter
 import me.him188.ani.app.data.models.danmaku.DanmakuRegexFilter
 import me.him188.ani.app.data.repository.player.DanmakuRegexFilterRepository
 import me.him188.ani.app.data.repository.user.SettingsRepository
@@ -38,6 +39,17 @@ enum class TvDanmakuOption {
     ENABLED, FLOATING, TOP, BOTTOM, COLOR, REGEX_FILTER, TRADITIONAL_FILTER,
 }
 
+/** 按 Animeko 服务器的评分筛选弹幕 */
+enum class TvDanmakuQuality(internal val upstream: DanmakuQualityFilter) {
+    ALL(DanmakuQualityFilter.ALL),
+
+    /** 隐藏低分弹幕, 保留没有评分的弹幕 */
+    STANDARD(DanmakuQualityFilter.STANDARD),
+
+    /** 只显示高分弹幕 */
+    HIGH_ONLY(DanmakuQualityFilter.HIGH_ONLY),
+}
+
 class TvDanmakuFilter(
     val id: String,
     val regex: String,
@@ -48,6 +60,7 @@ class TvDanmakuSettingsState internal constructor(
     val config: TvDanmakuConfig,
     private val upstreamConfig: DanmakuConfig,
     private val enabledOptions: Set<TvDanmakuOption>,
+    val quality: TvDanmakuQuality,
     val filters: List<TvDanmakuFilter>,
 ) {
     fun isEnabled(option: TvDanmakuOption): Boolean = option in enabledOptions
@@ -106,6 +119,7 @@ class TvDanmakuSettings(
                         if (filterConfig.enableRegexFilter) add(TvDanmakuOption.REGEX_FILTER)
                         if (blockTraditional) add(TvDanmakuOption.TRADITIONAL_FILTER)
                     },
+                    quality = TvDanmakuQuality.entries.first { it.upstream == filterConfig.qualityFilter },
                     filters = filters.map { TvDanmakuFilter(it.id, it.regex, it.enabled) },
                 )
             }.collect { onUpdate(it) }
@@ -131,7 +145,11 @@ class TvDanmakuSettings(
         }
     }
 
-    /** 恢复默认的样式和显示的类型. 弹幕开关和屏蔽规则不变. */
+    fun setQuality(quality: TvDanmakuQuality) = write {
+        settings.danmakuFilterConfig.update { copy(qualityFilter = quality.upstream) }
+    }
+
+    /** 恢复默认的样式和显示的类型. 弹幕开关, 弹幕质量和屏蔽规则不变. */
     fun resetConfig() = write {
         settings.danmakuConfig.update { DanmakuConfig.Default.copy(textConversion = textConversion) }
     }
