@@ -101,11 +101,19 @@ struct CollectionView: View {
                         }
                     }
                     .pickerStyle(.segmented)
-                    if let page = model.page, page.hasNoResults {
-                        Text("没有\(model.type.label)的条目").foregroundStyle(.secondary).padding(40)
-                    } else {
-                        SubjectGrid(page: model.page, onItemShown: model.onItemShown, retry: model.retry)
+                    // 切换时两个分类的内容重叠在一起淡入淡出
+                    ZStack(alignment: .top) {
+                        VStack {
+                            if let page = model.page, page.hasNoResults {
+                                Text("没有\(model.type.label)的条目").foregroundStyle(.secondary).padding(40)
+                            } else {
+                                SubjectGrid(page: model.page, onItemShown: model.onItemShown, retry: model.retry)
+                            }
+                        }
+                        .id(model.type)
+                        .transition(.opacity)
                     }
+                    .animation(.easeInOut(duration: 0.2), value: model.type)
                 }
                 .padding(.vertical, 40)
             }
