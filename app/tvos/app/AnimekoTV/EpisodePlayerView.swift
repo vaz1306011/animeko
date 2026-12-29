@@ -340,7 +340,7 @@ final class EpisodePlayerModel {
             for attempt in 0..<3 {
                 do {
                     try await Task.sleep(for: .seconds(attempt * 5))
-                    let (data, _) = try await URLSession.shared.data(from: url)
+                    let data = try await RemoteImageLoader.shared.data(from: url)
                     // 图片可能是系统不支持显示的格式, 并且可能很大
                     guard let image = UIImage(data: data),
                           let thumbnail = await image.byPreparingThumbnail(ofSize: image.size.fitting(600)),
@@ -429,14 +429,6 @@ final class EpisodePlayerModel {
                 }
             }
         )
-    }
-}
-
-private extension CGSize {
-    /// 按比例缩小, 使长边不超过 `length`
-    func fitting(_ length: CGFloat) -> CGSize {
-        let scale = min(1, length / max(width, height, 1))
-        return CGSize(width: width * scale, height: height * scale)
     }
 }
 

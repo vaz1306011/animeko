@@ -99,22 +99,6 @@ private struct RefreshStatusModifier: ViewModifier {
     }
 }
 
-/// 加载网络图片, 加载前和失败时显示占位背景.
-struct RemoteImage: View {
-    let url: String
-    var isBlurred = false
-
-    var body: some View {
-        AsyncImage(url: URL(string: url)) { phase in
-            if let image = phase.image {
-                image.resizable().scaledToFill().blur(radius: isBlurred ? 40 : 0, opaque: true)
-            } else {
-                Rectangle().fill(.quaternary)
-            }
-        }
-    }
-}
-
 struct ProgressBar: View {
     let progress: Float
 
