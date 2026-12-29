@@ -43,6 +43,7 @@ import me.him188.ani.app.domain.media.fetch.MediaSourceFetchResult
 import me.him188.ani.app.domain.media.fetch.MediaSourceFetchState
 import me.him188.ani.app.domain.media.hls.SlowRead
 import me.him188.ani.app.domain.media.hls.SlowReadMonitor
+import me.him188.ani.app.domain.media.player.prefetch.MediaPrefetchController
 import me.him188.ani.app.domain.media.resolver.MediaResolver
 import me.him188.ani.app.domain.media.selector.FastestMediaAutoSelectUseCase
 import me.him188.ani.app.domain.media.selector.ManualSourceStore
@@ -140,7 +141,7 @@ class TvEpisodePlaybackState(
 class TvEpisodePlayback(
     private val application: TvApplication,
     private val player: TvPlayer,
-    private val subjectId: Int,
+    internal val subjectId: Int,
     episodeId: Int,
     private val onState: (TvEpisodePlaybackState) -> Unit,
     onSpeed: (Float, List<Float>) -> Unit,
@@ -182,6 +183,9 @@ class TvEpisodePlayback(
         koin = koin,
         sharingStarted = SharingStarted.WhileSubscribed(5_000),
     )
+
+    /** 提前下载正在播放的视频中的一段 */
+    internal val prefetchController: MediaPrefetchController get() = playState.playerSession.prefetchController
 
     /** 当前剧集选择的资源 */
     @OptIn(ExperimentalCoroutinesApi::class)
