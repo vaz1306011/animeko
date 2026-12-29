@@ -13,11 +13,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import org.openani.mediamp.MediaStatus
 import org.openani.mediamp.MediampPlayer
-import org.openani.mediamp.PlaybackEvent
 import org.openani.mediamp.avkit.AVKitMediampPlayer
 import org.openani.mediamp.errorOrNull
 import platform.AVFoundation.AVPlayer
@@ -26,25 +24,15 @@ enum class TvPlaybackStatus {
     IDLE, OPENING, BUFFERING, PLAYING, PAUSED, ENDED, ERROR, RELEASED
 }
 
-class TvPlaybackSnapshot(
-    val status: TvPlaybackStatus,
-    val positionMillis: Long,
-    /** 未知时为 -1 */
-    val durationMillis: Long,
-    val errorMessage: String?,
-)
-
 /**
  * 供 Swift 使用的播放器. 将 mediamp 的 Flow 转为回调, 并提供 [avPlayer] 供界面显示画面.
  *
  * 所有方法都必须在主线程调用, 回调也都在主线程执行.
  *
- * @param onSnapshot 播放状态或进度变化时调用
- * @param onEvent 发生 [PlaybackEvent] 时调用, 参数为事件的描述
+ * @param onStatus 播放状态变化时调用, 参数为状态和错误信息
  */
 class TvPlayer(
-    onSnapshot: (TvPlaybackSnapshot) -> Unit,
-    onEvent: (String) -> Unit,
+    onStatus: (TvPlaybackStatus, String?) -> Unit,
 ) {
     private val player = AVKitMediampPlayer()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -55,41 +43,21 @@ class TvPlayer(
 
     init {
         scope.launch {
-            combine(
-                player.state,
-                player.currentPositionMillis,
-                player.mediaProperties,
-            ) { state, position, properties ->
-                TvPlaybackSnapshot(
-                    status = when (state.mediaStatus) {
-                        MediaStatus.Idle -> TvPlaybackStatus.IDLE
-                        MediaStatus.Opening -> TvPlaybackStatus.OPENING
-                        MediaStatus.Ready -> when {
-                            !state.playWhenReady -> TvPlaybackStatus.PAUSED
-                            state.isBuffering -> TvPlaybackStatus.BUFFERING
-                            else -> TvPlaybackStatus.PLAYING
-                        }
+            player.state.collect { state ->
+                val status = when (state.mediaStatus) {
+                    MediaStatus.Idle -> TvPlaybackStatus.IDLE
+                    MediaStatus.Opening -> TvPlaybackStatus.OPENING
+                    MediaStatus.Ready -> when {
+                        !state.playWhenReady -> TvPlaybackStatus.PAUSED
+                        state.isBuffering -> TvPlaybackStatus.BUFFERING
+                        else -> TvPlaybackStatus.PLAYING
+                    }
 
-                        MediaStatus.Ended -> TvPlaybackStatus.ENDED
-                        is MediaStatus.Error -> TvPlaybackStatus.ERROR
-                        MediaStatus.Released -> TvPlaybackStatus.RELEASED
-                    },
-                    positionMillis = position,
-                    durationMillis = properties?.durationMillis ?: -1L,
-                    errorMessage = state.errorOrNull?.message,
-                )
-            }.collect { onSnapshot(it) }
-        }
-        scope.launch {
-            player.events.collect { event ->
-                onEvent(
-                    when (event) {
-                        is PlaybackEvent.MediaEnded -> "MediaEnded(${event.finalPositionMillis})"
-                        is PlaybackEvent.ErrorOccurred -> "ErrorOccurred(${event.error.message})"
-                        is PlaybackEvent.ExternalPlayWhenReadyChanged -> "ExternalPlayWhenReadyChanged(${event.value})"
-                        is PlaybackEvent.SeekCompleted -> "SeekCompleted(${event.positionMillis})"
-                    },
-                )
+                    MediaStatus.Ended -> TvPlaybackStatus.ENDED
+                    is MediaStatus.Error -> TvPlaybackStatus.ERROR
+                    MediaStatus.Released -> TvPlaybackStatus.RELEASED
+                }
+                onStatus(status, state.errorOrNull?.message)
             }
         }
     }

@@ -137,6 +137,10 @@ HEVC 视频的标记为 `hev1` 时，AVFoundation 只播放声音而没有画面
 
 播放 8 秒后仍没有画面时，例如 AVFoundation 不支持视频的编码，`SwitchMediaOnNoPictureExtension` 会停止播放并自动换源。
 
+打开视频 12 秒后仍不能开始播放时，`SwitchMediaOnNoPictureExtension` 也会自动换源，每集最多两次，避免网络本身较慢时反复更换。换源前继续加载，没有其他资源时每 12 秒再试一次。播放途中的缓冲与其他平台相同，不会换源。播放时手动选择的资源不会因此更换；之前为番剧手动选择过的数据源仍会更换，但保留该选择，下次播放时继续优先使用。
+
+续播 HLS 时，`IFrameHlsPlaybackPreparer` 在主播放列表中用 `#EXT-X-START` 写入续播位置，使播放器直接从该处加载，而不是先下载片头再跳转。
+
 拖动进度条时，由系统播放界面在上方显示目标位置的画面。系统只为 MP4 和带有 I-frame 播放列表的 HLS 显示预览，因此 `IFrameHlsPlaybackPreparer` 会为点播 HLS 生成 I-frame 播放列表，并通过本机服务提供给播放器。它把每个分片的第一个关键帧作为预览，精度为分片的长度，通常是几秒。直播没有预览。
 
 系统读取一个预览画面超过 2 秒时，会在这次播放中关闭预览，并且不通知 App。打开视频时读取的是视频中间的一个画面，因此 `CachedVideoPlaybackPreparer` 会在播放器打开视频前先下载它，最多等待 1.5 秒。播放 MP4 时，`SlowReadMonitor` 会在播放器等待过久时通知界面，`EpisodePlayerModel` 等到继续播放并收起控制栏后，把系统播放界面重新连接到播放器，使预览再次显示，期间画面会停顿片刻。HLS 的分片由播放器直接下载，因此没有这个处理。

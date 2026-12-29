@@ -76,17 +76,9 @@ internal class TvNextEpisodePreloader(
     }
 
     private suspend fun preloadWhilePlaying(episodeId: Int, session: MediaFetchSession): Nothing {
-        var retryDelay = MIN_RETRY_DELAY
         while (true) {
             awaitSufficientBuffer()
-            if (preload(episodeId, session)) {
-                retryDelay = MIN_RETRY_DELAY
-                delay(REFRESH_INTERVAL)
-            } else {
-                // 已经尝试过所有数据源, 逐渐延长间隔以避免频繁请求
-                delay(retryDelay)
-                retryDelay = minOf(retryDelay * 2, MAX_RETRY_DELAY)
-            }
+            delay(if (preload(episodeId, session)) REFRESH_INTERVAL else RETRY_DELAY)
         }
     }
 
@@ -132,8 +124,7 @@ internal class TvNextEpisodePreloader(
     private companion object {
         private val logger = logger<TvNextEpisodePreloader>()
         private val MIN_BUFFER = 30.seconds
-        private val MIN_RETRY_DELAY = 5.seconds
-        private val MAX_RETRY_DELAY = 1.minutes
+        private val RETRY_DELAY = 1.minutes
 
         /** 短于 [FastestMediaAutoSelectUseCase] 保留结果的时间, 使播放期间总有可以使用的结果 */
         private val REFRESH_INTERVAL = 15.minutes

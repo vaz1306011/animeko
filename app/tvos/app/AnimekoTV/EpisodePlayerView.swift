@@ -166,14 +166,9 @@ final class EpisodePlayerModel {
         self.route = route
         state = nil
         danmakuSettings.start(application: application)
-        let player = TvPlayer(
-            onSnapshot: { [weak self] snapshot in
-                MainActor.assumeIsolated { self?.update(snapshot) }
-            },
-            onEvent: { event in
-                logger.notice("event: \(event, privacy: .public)")
-            }
-        )
+        let player = TvPlayer { [weak self] status, error in
+            MainActor.assumeIsolated { self?.update(status, error: error) }
+        }
         self.player = player
         danmakuView.player = player.avPlayer
         playback = TvEpisodePlayback(
@@ -305,19 +300,19 @@ final class EpisodePlayerModel {
         loadArtwork(state.subjectImageUrl)
     }
 
-    private func update(_ snapshot: TvPlaybackSnapshot) {
-        guard status != snapshot.status else { return }
-        if snapshot.status == .idle || snapshot.status == .opening {
+    private func update(_ newStatus: TvPlaybackStatus, error: String?) {
+        guard status != newStatus else { return }
+        if newStatus == .idle || newStatus == .opening {
             hasShownPicture = false
             needsPreviewRestore = false
         }
-        status = snapshot.status
+        status = newStatus
         hasVideo = status != .idle
         danmakuView.isPlaying = status == .playing
         // 加载新视频时先隐藏弹幕, 画面开始播放后由 DanmakuHostView 显示
         if status == .opening { danmakuView.isHidden = true }
-        logger.notice("status: \(snapshot.status.name, privacy: .public) at \(snapshot.positionMillis) ms")
-        if let error = snapshot.errorMessage {
+        logger.notice("status: \(newStatus.name, privacy: .public)")
+        if let error {
             logger.error("player error: \(error, privacy: .public)")
         }
         // 换集和换源会创建新的 AVPlayerItem

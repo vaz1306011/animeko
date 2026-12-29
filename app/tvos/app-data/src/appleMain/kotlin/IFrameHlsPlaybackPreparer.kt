@@ -44,6 +44,8 @@ internal interface PreloadableSession : HlsPlaybackProxySession {
  * 这里由本机服务提供一个主播放列表, 视频仍使用原来的地址, I-frame 播放列表则由媒体播放列表生成:
  * 每个分片都从关键帧开始, 因此直接把整个分片当作一个 I-frame, 预览的精度为分片的长度.
  *
+ * 续播时在主播放列表中写入开始的位置, 见 [withStartPosition].
+ *
  * 在 [delegate] 之后处理, 因此预览与去除广告后的时间轴一致. 直播, 已有预览或处理失败时使用 [delegate] 的结果.
  */
 class IFrameHlsPlaybackPreparer(
@@ -61,7 +63,7 @@ class IFrameHlsPlaybackPreparer(
         val prepared = delegate.prepare(data, options, startPositionHintMillis)
         if (!isHls) return prepared
         return try {
-            withTimeout(TIMEOUT) { addIFrames(prepared) }
+            withTimeout(TIMEOUT) { addIFrames(prepared, startPositionHintMillis) }
         } catch (e: Exception) {
             // 超时也是 CancellationException, 但此时可以继续播放
             if (e is CancellationException && e !is TimeoutCancellationException) {
@@ -89,14 +91,18 @@ class IFrameHlsPlaybackPreparer(
         false
     }
 
-    private suspend fun addIFrames(prepared: HlsPlaybackPreparerResult): HlsPlaybackPreparerResult {
+    private suspend fun addIFrames(
+        prepared: HlsPlaybackPreparerResult,
+        startPositionMillis: Long?,
+    ): HlsPlaybackPreparerResult {
         val data = prepared.data
         val playlist = fetchPlaylist(data.uri, data.headers)
         val source = createIFrameSource(playlist) ?: return prepared
+        val masterPlaylist = source.masterPlaylist.withStartPosition(startPositionMillis ?: 0)
         val server = PlatformHlsProxyServerFactory.create()
         server.start { request, sink ->
             val content = when (request.path) {
-                MASTER_PATH -> source.masterPlaylist
+                MASTER_PATH -> masterPlaylist
                 I_FRAMES_PATH -> try {
                     val media = source.mediaPlaylist ?: fetchPlaylist(source.mediaPlaylistUri, data.headers)
                     createIFramePlaylist(media)
@@ -221,6 +227,18 @@ private fun createIFrameSource(playlist: HlsPlaylist): IFrameSource? {
     val (bandwidth, uri) = variants.minBy { it.first }
     val master = lines.map { playlist.resolveUris(it) } + iFrameStreamTag(bandwidth)
     return IFrameSource(master.joinToString("\n", postfix = "\n"), uri, mediaPlaylist = null)
+}
+
+/**
+ * 使播放器从 [startMillis] 开始加载. 必须是主播放列表, 单位为播放列表的时间轴.
+ *
+ * AVPlayer 在准备好之后才能跳转, 没有此标签时会先下载开头的几个分片, 之后才下载续播位置的.
+ */
+internal fun String.withStartPosition(startMillis: Long): String {
+    if (startMillis <= 0) return this
+    val lines = lines().filterNot { it.startsWith("#EXT-X-START:") }
+    val offset = "${startMillis / 1000}.${(startMillis % 1000).toString().padStart(3, '0')}"
+    return (lines.take(1) + "#EXT-X-START:TIME-OFFSET=$offset" + lines.drop(1)).joinToString("\n")
 }
 
 private fun iFrameStreamTag(bandwidth: Int) =
