@@ -151,6 +151,15 @@ struct SubjectCard: View {
     }
 }
 
+extension [TvSubject] {
+    /// 条目显示时预先加载之后约 5 行的封面, 使滚动时不会先显示占位背景.
+    @MainActor
+    func prefetchCovers(after subject: TvSubject) {
+        guard let index = firstIndex(where: { $0.id == subject.id }) else { return }
+        RemoteImageLoader.shared.prefetch(self[(index + 1)...].prefix(30).map(\.imageUrl))
+    }
+}
+
 /// 带标题的横向条目列表.
 struct SubjectRow<Content: View>: View {
     let title: String
@@ -176,6 +185,8 @@ struct SubjectGrid: View {
     let retry: () -> Void
     /// 见 `SubjectCard.open`
     var open: ((SubjectRoute) -> Void)?
+    /// 获得焦点的条目的 ID
+    var focus: FocusState<Int32?>.Binding?
 
     private let columns = [GridItem(.adaptive(minimum: SubjectCard.width), spacing: 48, alignment: .top)]
 
@@ -185,12 +196,23 @@ struct SubjectGrid: View {
             LazyVGrid(columns: columns, spacing: 48) {
                 ForEach(items, id: \.id) { subject in
                     SubjectCard(subject: subject, open: open)
-                        .onAppear { onItemShown(subject.id) }
+                        .subjectFocus(focus, id: subject.id)
+                        .onAppear {
+                            onItemShown(subject.id)
+                            items.prefetchCovers(after: subject)
+                        }
                 }
             }
             LoadStatusView(isLoading: page?.isLoading ?? true, error: page?.error, retry: retry)
         }
         .focusSection()
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func subjectFocus(_ binding: FocusState<Int32?>.Binding?, id: Int32) -> some View {
+        if let binding { focused(binding, equals: id) } else { self }
     }
 }
 

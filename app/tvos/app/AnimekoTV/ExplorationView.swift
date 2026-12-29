@@ -74,7 +74,10 @@ struct ExplorationView: View {
             VStack(alignment: .leading, spacing: 56) {
                 if isLoggedIn, let followed = model.followed, !followed.items.isEmpty {
                     SubjectRow(title: "继续观看") {
-                        ForEach(followed.items, id: \.id) { SubjectCard(subject: $0, caption: $0.progressText) }
+                        ForEach(followed.items, id: \.id) { subject in
+                            SubjectCard(subject: subject, caption: subject.progressText)
+                                .onAppear { followed.items.prefetchCovers(after: subject) }
+                        }
                     }
                 }
                 VStack(alignment: .leading, spacing: 32) {

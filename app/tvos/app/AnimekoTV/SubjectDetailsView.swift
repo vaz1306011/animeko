@@ -129,7 +129,7 @@ struct SubjectDetailsView: View {
 
     private var header: some View {
         HStack(alignment: .top, spacing: 60) {
-            RemoteImage(url: model.details?.subject.imageUrl ?? route.imageURL)
+            RemoteImage(url: model.details?.subject.imageUrl ?? route.imageURL, maxPixelLength: 1080)
                 .frame(width: 380, height: 540)
                 .clipShape(.rect(cornerRadius: 20))
             VStack(alignment: .leading, spacing: 24) {
@@ -187,7 +187,7 @@ struct SubjectDetailsView: View {
     @ViewBuilder
     private var backdrop: some View {
         if let url = model.details?.backdropUrl {
-            RemoteImage(url: url, maxPixelLength: 3840)
+            RemoteImage(url: url, maxPixelLength: 1920)
                 .overlay(.background.opacity(0.75))
                 .ignoresSafeArea()
         }

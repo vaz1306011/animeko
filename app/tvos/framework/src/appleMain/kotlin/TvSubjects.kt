@@ -57,6 +57,7 @@ import me.him188.ani.app.data.repository.subject.CollectionsFilterQuery
 import me.him188.ani.app.data.repository.subject.FollowedSubjectsRepository
 import me.him188.ani.app.data.repository.subject.SubjectCollectionRepository
 import me.him188.ani.app.data.repository.subject.SubjectSearchRepository
+import me.him188.ani.app.data.repository.subject.toAniSubjectCollectionType
 import me.him188.ani.app.data.repository.user.SettingsRepository
 import me.him188.ani.app.domain.episode.EpisodeCompletionContext.isKnownOnAir
 import me.him188.ani.app.domain.search.SubjectSearchQuery
@@ -122,7 +123,10 @@ class TvSubjectCatalog(private val application: TvApplication) {
         val window = SubjectPagingWindow()
         val collections = koin.get<SubjectCollectionRepository>()
         val query = CollectionsFilterQuery(type.toUnified())
-        return pager("collection $type", onUpdate, window) { mode ->
+        val service = koin.get<TvSubjectService>()
+        val serverType = requireNotNull(query.type?.toAniSubjectCollectionType())
+        val prepareRefresh = { count: Int -> service.prepareRefresh(serverType, count) }
+        return pager("collection $type", onUpdate, window, prepareRefresh) { mode ->
             window.pages { config -> collections.subjectCollectionsPager(query, config) }.map { page ->
                 page.map { it.subjectInfo }.filter { it.isVisible(mode) }.map { it.toTvSubject(mode) }
             }
@@ -142,8 +146,9 @@ class TvSubjectCatalog(private val application: TvApplication) {
         name: String,
         onUpdate: (TvSubjectPage) -> Unit,
         window: SubjectPagingWindow? = null,
+        onRefresh: (count: Int) -> Unit = {},
         pages: (NsfwMode) -> Flow<PagingData<TvSubject>>,
-    ) = TvSubjectPager(application.scope, name, nsfwMode.flatMapLatest { pages(it) }, window, onUpdate)
+    ) = TvSubjectPager(application.scope, name, nsfwMode.flatMapLatest { pages(it) }, window, onRefresh, onUpdate)
 
     private fun SubjectInfo.isVisible(mode: NsfwMode) = !nsfw || mode != NsfwMode.HIDE
 }
