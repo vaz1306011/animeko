@@ -29,7 +29,7 @@ enum class TvPlaybackOption {
     /** 播放到 90% 时标记看过 */
     AUTO_MARK_WATCHED,
 
-    /** 播放到片头或片尾时提示跳过, 见 [TvOpEdSkipper] */
+    /** 自动跳过片头和片尾, 见 [TvOpEdSkipper] */
     SKIP_OP_ED,
 
     /** 播放出错时换到其他数据源 */

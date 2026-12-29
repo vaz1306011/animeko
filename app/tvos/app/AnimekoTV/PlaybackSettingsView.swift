@@ -101,7 +101,7 @@ private extension TvPlaybackOption {
         switch self {
         case .autoPlayNext: "自动连播"
         case .autoMarkWatched: "自动标记看过"
-        case .skipOpEd: "跳过片头和片尾"
+        case .skipOpEd: "自动跳过片头和片尾"
         case .autoSwitchSource: "出错时自动换源"
         case .rememberSpeed: "记住倍速"
         case .normalizeVolume: "统一音量"
@@ -113,7 +113,7 @@ private extension TvPlaybackOption {
         switch self {
         case .autoPlayNext: "播放结束后自动播放下一集"
         case .autoMarkWatched: "播放到 90% 时标记这一集为看过"
-        case .skipOpEd: "播放到片头或片尾时显示跳过按钮，只对部分剧集有效"
+        case .skipOpEd: "跳过前 5 秒可以取消，第一集只显示跳过按钮。只对部分剧集有效"
         case .autoSwitchSource: "视频无法播放时尝试其他数据源"
         case .rememberSpeed: "播放时选择的倍速也用于之后的播放"
         case .normalizeVolume: "降低较响视频的音量，使不同番剧和数据源的音量接近"

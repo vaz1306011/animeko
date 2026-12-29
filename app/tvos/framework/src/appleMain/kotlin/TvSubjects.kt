@@ -43,6 +43,7 @@ import me.him188.ani.app.data.models.subject.SubjectCollectionInfo
 import me.him188.ani.app.data.models.subject.SubjectInfo
 import me.him188.ani.app.data.models.subject.SubjectProgressInfo
 import me.him188.ani.app.data.models.subject.SubjectRelation
+import me.him188.ani.app.data.models.subject.hasNewEpisodeToPlay
 import me.him188.ani.app.data.models.subject.subjectInfo
 import me.him188.ani.app.data.network.BangumiRelatedPeopleService
 import me.him188.ani.app.data.network.TrendsRepository
@@ -57,9 +58,7 @@ import me.him188.ani.app.data.repository.subject.FollowedSubjectsRepository
 import me.him188.ani.app.data.repository.subject.SubjectCollectionRepository
 import me.him188.ani.app.data.repository.subject.SubjectSearchRepository
 import me.him188.ani.app.data.repository.user.SettingsRepository
-import me.him188.ani.app.domain.episode.EpisodeCompletionContext.isKnownCompleted
 import me.him188.ani.app.domain.episode.EpisodeCompletionContext.isKnownOnAir
-import me.him188.ani.app.domain.episode.findNeighborEpisode
 import me.him188.ani.app.domain.search.SubjectSearchQuery
 import me.him188.ani.app.domain.search.withNsfwFilter
 import me.him188.ani.app.tools.WeekFormatter
@@ -71,7 +70,6 @@ import me.him188.ani.datasources.api.topic.isDoneOrDropped
 import me.him188.ani.utils.coroutines.childScope
 import me.him188.ani.utils.logging.logger
 import me.him188.ani.utils.logging.warn
-import kotlin.math.min
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
@@ -81,6 +79,8 @@ class TvSubject(
     val imageUrl: String,
     /** 观看进度, 例如 `继续观看 03`. 只有 [TvSubjectCatalog.followed] 提供 */
     val progressText: String? = null,
+    /** 是否模糊封面. 只有 [TvSubjectCatalog] 提供 */
+    val isImageBlurred: Boolean = false,
 )
 
 /** 播放过或将要播放的剧集, 包含从其他设备同步来的记录. */
@@ -103,7 +103,7 @@ class TvSubjectCatalog(private val application: TvApplication) {
     fun trending(onUpdate: (TvSubjectPage) -> Unit): TvSubjectPager =
         pager("trending", onUpdate) { mode ->
             koin.get<TrendsRepository>().trendingRankingPager().map { page ->
-                page.map { it.subject.subjectInfo }.filter { it.isVisible(mode) }.map { it.toTvSubject() }
+                page.map { it.subject.subjectInfo }.filter { it.isVisible(mode) }.map { it.toTvSubject(mode) }
             }
         }
 
@@ -112,7 +112,7 @@ class TvSubjectCatalog(private val application: TvApplication) {
         pager("followed", onUpdate) { mode ->
             koin.get<FollowedSubjectsRepository>().followedSubjectsPager().map { page ->
                 page.filter { it.subjectInfo.isVisible(mode) }.map {
-                    it.subjectInfo.toTvSubject(it.subjectProgressInfo.continueWatchingStatus.toProgressText())
+                    it.subjectInfo.toTvSubject(mode, it.subjectProgressInfo.continueWatchingStatus.toProgressText())
                 }
             }
         }
@@ -124,7 +124,7 @@ class TvSubjectCatalog(private val application: TvApplication) {
         val query = CollectionsFilterQuery(type.toUnified())
         return pager("collection $type", onUpdate, window) { mode ->
             window.pages { config -> collections.subjectCollectionsPager(query, config) }.map { page ->
-                page.map { it.subjectInfo }.filter { it.isVisible(mode) }.map { it.toTvSubject() }
+                page.map { it.subjectInfo }.filter { it.isVisible(mode) }.map { it.toTvSubject(mode) }
             }
         }
     }
@@ -133,7 +133,7 @@ class TvSubjectCatalog(private val application: TvApplication) {
         pager("search", onUpdate) { mode ->
             val query = SubjectSearchQuery(keywords).normalized().withNsfwFilter(mode)
             koin.get<SubjectSearchRepository>().searchSubjects(query).map { page ->
-                page.map { it.subjectInfo }.filter { it.isVisible(mode) }.map { it.toTvSubject() }
+                page.map { it.subjectInfo }.filter { it.isVisible(mode) }.map { it.toTvSubject(mode) }
             }
         }
 
@@ -145,8 +145,7 @@ class TvSubjectCatalog(private val application: TvApplication) {
         pages: (NsfwMode) -> Flow<PagingData<TvSubject>>,
     ) = TvSubjectPager(application.scope, name, nsfwMode.flatMapLatest { pages(it) }, window, onUpdate)
 
-    /** 界面没有模糊封面的功能, 因此只在用户选择直接显示时才列出 NSFW 条目. */
-    private fun SubjectInfo.isVisible(mode: NsfwMode) = !nsfw || mode == NsfwMode.DISPLAY
+    private fun SubjectInfo.isVisible(mode: NsfwMode) = !nsfw || mode != NsfwMode.HIDE
 }
 
 internal val SettingsRepository.nsfwModeFlow: Flow<NsfwMode>
@@ -453,8 +452,8 @@ class TvSubjectDetailsLoader(
     }
 }
 
-private fun SubjectInfo.toTvSubject(progressText: String? = null) =
-    TvSubject(subjectId, displayName, imageLarge, progressText)
+private fun SubjectInfo.toTvSubject(mode: NsfwMode = NsfwMode.DISPLAY, progressText: String? = null) =
+    TvSubject(subjectId, displayName, imageLarge, progressText, isImageBlurred = nsfw && mode == NsfwMode.BLUR)
 
 /** 文字与其他平台的 `SubjectProgressState.buttonText` 相同. */
 private fun ContinueWatchingStatus.toProgressText(): String = when (this) {
@@ -486,8 +485,7 @@ private fun SubjectCollectionInfo.toTvSubjectDetails(
     histories: Map<Int, EpisodeHistory>,
     isRefreshing: Boolean,
 ): TvSubjectDetails {
-    val resumeEpisodeId = findResumeEpisodeId(histories)
-    val nextEpisodeId = resumeEpisodeId ?: findNextEpisodeIdByCollection()
+    val nextEpisodeId = findNextEpisodeId()
     return TvSubjectDetails(
         subject = subjectInfo.toTvSubject(),
         originalName = subjectInfo.name,
@@ -508,13 +506,13 @@ private fun SubjectCollectionInfo.toTvSubjectDetails(
                 isWatched = episode.collectionType.isDoneOrDropped(),
                 isUpcoming = episode.episodeInfo.isKnownOnAir(recurrence),
                 progress = progress,
-                isInProgress = history != null && progress > 0f && !isFinished(history),
+                isInProgress = history != null && progress > 0f && !history.isFinished,
             )
         },
         nextEpisodeId = nextEpisodeId ?: -1,
         caughtUpText = progressInfo.continueWatchingStatus
             .takeIf { it is ContinueWatchingStatus.Watched || it == ContinueWatchingStatus.Done }
-            ?.takeIf { resumeEpisodeId == null && nextEpisodeId == progressInfo.nextEpisodeIdToPlay }
+            ?.takeIf { nextEpisodeId == progressInfo.nextEpisodeIdToPlay }
             ?.toProgressText(),
         unplayableText = when {
             nextEpisodeId != null -> null
@@ -532,56 +530,27 @@ private fun SubjectCollectionInfo.canPlay(episodeId: Int): Boolean = episodes.an
     it.episodeId == episodeId && !it.episodeInfo.isKnownOnAir(recurrence)
 }
 
-/** 播放到结尾, 或者已标记看过并且播放到 `MarkAsWatchedExtension` 自动标记看过的位置. */
-private fun SubjectCollectionInfo.isFinished(history: EpisodeHistory): Boolean {
-    if (history.isFinished) return true
-    val duration = history.durationMillis ?: return false
-    val isWatched = episodes.any { it.episodeId == history.episodeId && it.collectionType.isDoneOrDropped() }
-    return isWatched && history.positionMillis >= min((duration * 0.9f).toLong(), duration - 100_000)
-}
-
 /**
- * 在 Top Shelf 继续观看条目时要播放的剧集, 有剧集可以继续看时与详情页的播放按钮相同.
+ * 在 Top Shelf 继续观看条目时要播放的剧集, 与详情页的播放按钮相同.
  *
  * 条目已标记看过或抛弃, 全部看完, 或者正在等待更新时为 `null`.
  *
- * @param histories 条目的播放记录. 没有时根据收藏进度决定
+ * @param histories 条目的播放记录
  */
 internal fun SubjectCollectionInfo.findContinueWatching(histories: Map<Int, EpisodeHistory>): TvPlayHistory? {
-    if (collectionType.isDoneOrDropped()) return null
-    val status = progressInfo.continueWatchingStatus
-    val canContinueByCollection = status is ContinueWatchingStatus.Continue ||
-            // 播放过但没有标记看过时, 不能从第一集重新开始
-            (status == ContinueWatchingStatus.Start && histories.isEmpty())
-    val nextEpisodeId = findResumeEpisodeId(histories)
-        ?: findNextEpisodeIdByCollection().takeIf { canContinueByCollection }
+    if (collectionType.isDoneOrDropped() || !progressInfo.hasNewEpisodeToPlay) return null
+    val nextEpisodeId = findNextEpisodeId()
     val next = episodes.find { it.episodeId == nextEpisodeId } ?: return null
     return TvPlayHistory(
         subject = subjectInfo.toTvSubject(),
         episodeId = next.episodeId,
         episodeSort = next.episodeInfo.sort.toString(),
         episodeName = next.episodeInfo.displayName,
-        progress = histories[next.episodeId]?.takeIf { !isFinished(it) }?.playProgress ?: 0f,
+        progress = histories[next.episodeId]?.takeIf { !it.isFinished }?.playProgress ?: 0f,
     )
 }
 
-/**
- * 最近播放的一集没有看完时继续看它, 看完了则看下一集. 没有播放记录或下一集还没有播出时为 `null`.
- *
- * 与自动连播相同, 不知道播出时间的下一集视为还没有播出, 除非播放过.
- *
- * 下一集已标记看过但没有播放记录时也为 `null`: 它是在其他地方看的, 播放记录不能代表观看进度.
- */
-private fun SubjectCollectionInfo.findResumeEpisodeId(histories: Map<Int, EpisodeHistory>): Int? {
-    val latest = histories.values.maxByOrNull { it.updatedAtMillis } ?: return null
-    if (!isFinished(latest)) return latest.episodeId
-    val next = episodes.findNeighborEpisode(latest.episodeId, offset = 1) ?: return null
-    if (next.episodeId in histories) return next.episodeId
-    val isWatchedElsewhere = next.collectionType.isDoneOrDropped()
-    return next.episodeId.takeIf { !isWatchedElsewhere && next.episodeInfo.isKnownCompleted(recurrence) }
-}
-
-/** 根据收藏进度决定要播放的剧集. */
-private fun SubjectCollectionInfo.findNextEpisodeIdByCollection(): Int? =
+/** 与其他平台相同, 根据收藏进度决定要播放的剧集. 它不能播放时为第一个可以播放的剧集. */
+private fun SubjectCollectionInfo.findNextEpisodeId(): Int? =
     progressInfo.nextEpisodeIdToPlay?.takeIf { canPlay(it) }
         ?: episodes.firstOrNull { canPlay(it.episodeId) }?.episodeId

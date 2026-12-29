@@ -16,12 +16,12 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
-/** 统一不同视频音量的开关, 默认开启. 由所有账号共用. */
+/** 统一不同视频音量的开关, 默认关闭, 与其他平台一致. 由所有账号共用. */
 class VolumeNormalizationSetting(
     /** 上游保存设置的位置 */
     private val store: DataStore<Preferences>,
 ) {
-    val enabled: Flow<Boolean> = store.data.map { it[KEY] ?: true }.distinctUntilChanged()
+    val enabled: Flow<Boolean> = store.data.map { it[KEY] ?: false }.distinctUntilChanged()
 
     suspend fun setEnabled(enabled: Boolean) {
         store.edit { it[KEY] = enabled }

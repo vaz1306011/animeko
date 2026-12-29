@@ -166,7 +166,7 @@ private struct PlaybackHistoryCard: View {
         let history = item.history
         VStack(alignment: .leading, spacing: 16) {
             Button(action: action) {
-                RemoteImage(url: item.imageUrl ?? "")
+                RemoteImage(url: item.imageUrl ?? "", isBlurred: item.isImageBlurred)
                     .frame(width: Self.width, height: Self.width * 9 / 16)
                     .overlay(alignment: .bottom) {
                         if history.progress > 0 { ProgressBar(progress: history.progress) }

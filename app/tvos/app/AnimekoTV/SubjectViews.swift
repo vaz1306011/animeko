@@ -102,11 +102,12 @@ private struct RefreshStatusModifier: ViewModifier {
 /// 加载网络图片, 加载前和失败时显示占位背景.
 struct RemoteImage: View {
     let url: String
+    var isBlurred = false
 
     var body: some View {
         AsyncImage(url: URL(string: url)) { phase in
             if let image = phase.image {
-                image.resizable().scaledToFill()
+                image.resizable().scaledToFill().blur(radius: isBlurred ? 40 : 0, opaque: true)
             } else {
                 Rectangle().fill(.quaternary)
             }
@@ -138,7 +139,7 @@ struct SubjectCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             NavigationLink(value: SubjectRoute(subject)) {
-                RemoteImage(url: subject.imageUrl)
+                RemoteImage(url: subject.imageUrl, isBlurred: subject.isImageBlurred)
                     .frame(width: Self.width, height: Self.width * 1.42)
                     .clipped()
                     .accessibilityLabel(subject.name)

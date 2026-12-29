@@ -29,6 +29,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import me.him188.ani.app.data.models.episode.displayName
+import me.him188.ani.app.data.repository.media.SelectorMediaSourceEpisodeCacheRepository
 import me.him188.ani.app.data.repository.subject.SubjectCollectionRepository
 import me.him188.ani.app.data.repository.user.SettingsRepository
 import me.him188.ani.app.domain.episode.EpisodeCompletionContext.isKnownCompleted
@@ -42,6 +43,7 @@ import me.him188.ani.app.domain.media.fetch.MediaSourceFetchResult
 import me.him188.ani.app.domain.media.fetch.MediaSourceFetchState
 import me.him188.ani.app.domain.media.hls.SlowRead
 import me.him188.ani.app.domain.media.hls.SlowReadMonitor
+import me.him188.ani.app.domain.media.player.prefetch.MediaPrefetchController
 import me.him188.ani.app.domain.media.resolver.MediaResolver
 import me.him188.ani.app.domain.media.selector.FastestMediaAutoSelectUseCase
 import me.him188.ani.app.domain.media.selector.ManualSourceStore
@@ -112,8 +114,8 @@ class TvEpisodePlaybackState(
     val options: List<TvMediaOption>,
     /** 没有选择时为 `null` */
     val selectedOptionId: String?,
-    /** 是否为这部番剧手动选择过数据源. 之后播放时总是优先使用它 */
-    val hasManualSource: Boolean,
+    /** 为这部番剧手动选择的数据源的名称, 播放时总是优先使用它. 自动选源时为 `null` */
+    val manualSourceName: String?,
     /** 正在等待的手动选择过的数据源的名称. 它没有资源时为 `null`, 此时使用其他数据源 */
     val pendingManualSourceName: String?,
     /** 选择的资源是否来自手动选择过的数据源 */
@@ -139,7 +141,7 @@ class TvEpisodePlaybackState(
 class TvEpisodePlayback(
     private val application: TvApplication,
     private val player: TvPlayer,
-    private val subjectId: Int,
+    internal val subjectId: Int,
     episodeId: Int,
     private val onState: (TvEpisodePlaybackState) -> Unit,
     onSpeed: (Float, List<Float>) -> Unit,
@@ -162,9 +164,6 @@ class TvEpisodePlayback(
     /** 只有声音而没有画面, 因此已经停止播放的资源. 开始加载资源后为 `null` */
     private val noPictureMediaId = MutableStateFlow<String?>(null)
 
-    /** 本次播放中最近一次手动选择的资源 */
-    private val manualMediaId = MutableStateFlow<String?>(null)
-
     private val playState = EpisodeFetchSelectPlayState(
         subjectId = subjectId,
         initialEpisodeId = episodeId,
@@ -176,7 +175,7 @@ class TvEpisodePlayback(
             MarkAsWatchedExtension,
             SwitchNextEpisodeExtension.Factory { nextEpisodeFlow(subjectId, it).first() },
             SwitchMediaOnPlayerErrorExtension,
-            SwitchMediaOnNoPictureExtension.Factory(noPictureMediaId, manualMediaId),
+            SwitchMediaOnNoPictureExtension.Factory(noPictureMediaId),
             AutoSelectExtension,
             SaveMediaPreferenceExtension,
             ObserveWebMediaSourcePreferenceExtension,
@@ -184,6 +183,15 @@ class TvEpisodePlayback(
         koin = koin,
         sharingStarted = SharingStarted.WhileSubscribed(5_000),
     )
+
+    /** 提前下载正在播放的视频中的一段 */
+    internal val prefetchController: MediaPrefetchController get() = playState.playerSession.prefetchController
+
+    /** 当前剧集选择的资源 */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    internal val selectedMedia: Flow<Media?> = playState.episodeSessionFlow
+        .flatMapLatest { it.fetchSelectFlow }
+        .flatMapLatest { it?.mediaSelector?.selected ?: flowOf(null) }
 
     private val callbackJob: Job
     private val preloadJob: Job
@@ -246,7 +254,6 @@ class TvEpisodePlayback(
 
     /** 选择资源, 从当前进度继续播放. 会记住此选择, 之后总是优先使用相同的数据源, 直到 [clearManualSource]. */
     fun selectOption(option: TvMediaOption) {
-        manualMediaId.value = option.id
         backgroundScope.launch {
             val selector = playState.episodeSessionFlow.value.fetchSelectFlow.first()?.mediaSelector ?: return@launch
             selector.select(option.media)
@@ -291,6 +298,8 @@ class TvEpisodePlayback(
                 session.restartLoad()
                 return@launch
             }
+            // 否则会得到缓存中相同的播放页, 其中的链接可能已经失效
+            koin.get<SelectorMediaSourceEpisodeCacheRepository>().clearByRequestedSubject(subjectId)
             session.fetchSelectFlow.first()?.mediaFetchSession?.mediaSourceResults
                 // restart 会启用已停用的数据源
                 ?.filter { it.state.value !is MediaSourceFetchState.Disabled }
@@ -349,7 +358,7 @@ class TvEpisodePlayback(
         val totalSourceCount: Int,
         /** 是否已经查询完毕, 并且自动选源已经结束 */
         val isCompleted: Boolean,
-        val hasManualSource: Boolean,
+        val manualSourceName: String?,
         val pendingManualSourceName: String?,
         val isManualSourceSelected: Boolean,
     )
@@ -370,7 +379,7 @@ class TvEpisodePlayback(
             return observeManualSource(emptyList()).map { manual ->
                 MediaState(
                     emptyList(), null, 0, 0, isCompleted = false,
-                    hasManualSource = manual != null, pendingManualSourceName = null, isManualSourceSelected = false,
+                    manualSourceName = manual?.id, pendingManualSourceName = null, isManualSourceSelected = false,
                 )
             }
         }
@@ -412,7 +421,8 @@ class TvEpisodePlayback(
                 completedSourceCount = completed,
                 totalSourceCount = sources.size,
                 isCompleted = sources.isEmpty() || (completed == sources.size && isAutoSelectFinished),
-                hasManualSource = manual != null,
+                // 数据源已经删除时没有名称
+                manualSourceName = manual?.let { sourceNames[it.id] ?: it.id },
                 pendingManualSourceName = if (isManualSourcePending) manual?.let { sourceNames[it.id] } else null,
                 isManualSourceSelected = manual != null && selected?.mediaSourceId == manual.id,
             )
@@ -450,7 +460,7 @@ class TvEpisodePlayback(
         },
         options = media.options,
         selectedOptionId = media.selectedId,
-        hasManualSource = media.hasManualSource,
+        manualSourceName = media.manualSourceName,
         pendingManualSourceName = media.pendingManualSourceName,
         isManualSourceSelected = media.isManualSourceSelected,
         completedSourceCount = media.completedSourceCount,

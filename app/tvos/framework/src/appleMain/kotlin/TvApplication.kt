@@ -164,7 +164,7 @@ private fun getTvosModules(context: IosContext, scope: CoroutineScope) = module 
     single<GetVideoScaffoldConfigUseCase> {
         val settings = get<SettingsRepository>()
         // 上游的 PlayerSession 只在 autoSkipOpEd 或过滤广告时使用 HlsPlaybackPreparer, 而进度条预览和视频缓存总是需要它.
-        // 是否提示跳过由 TvOpEdSkipper 直接读取设置决定, 不受影响.
+        // 是否自动跳过由 TvOpEdSkipper 直接读取设置决定, 不受影响.
         GetVideoScaffoldConfigUseCase { settings.videoScaffoldConfig.flow.map { it.copy(autoSkipOpEd = true) } }
     }
     single<MediaSaveDirProvider> {

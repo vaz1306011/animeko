@@ -36,13 +36,14 @@ class TvPlaybackHistoryItem(
     val updatedAtMillis: Long,
     /** 剧照, 没有时为条目的横幅或封面. [TvPlaybackHistoryObserver.loadImage] 完成前为 `null` */
     val imageUrl: String?,
+    val isImageBlurred: Boolean,
 )
 
 /**
  * 观察当前账号的播放记录, 每集一条, 最近播放的在前. 不再使用时必须 [close]. 所有方法和回调都在主线程执行.
  *
  * 播放记录不包含剧照和是否为 NSFW, 需要对显示的条目调用 [loadImage]. 与其他列表相同,
- * 只在用户选择直接显示时才包含 NSFW 条目; 尚未确认的条目只有文字, 没有图片.
+ * 按设置隐藏 NSFW 条目或模糊图片; 尚未确认的条目只有文字, 没有图片.
  */
 class TvPlaybackHistoryObserver(
     application: TvApplication,
@@ -65,8 +66,9 @@ class TvPlaybackHistoryObserver(
             ) { histories, nsfwMode, subjects ->
                 histories.sortedByDescending { it.updatedAtMillis }.mapNotNull { history ->
                     val subject = subjects[history.subjectId]
-                    if (subject?.subjectInfo?.nsfw == true && nsfwMode != NsfwMode.DISPLAY) return@mapNotNull null
-                    history.toItem(subject)
+                    val isNsfw = subject?.subjectInfo?.nsfw == true
+                    if (isNsfw && nsfwMode == NsfwMode.HIDE) return@mapNotNull null
+                    history.toItem(subject, isImageBlurred = isNsfw && nsfwMode == NsfwMode.BLUR)
                 }
             }.collect { onUpdate(it) }
         }
@@ -102,7 +104,7 @@ class TvPlaybackHistoryObserver(
 
     fun close() = scope.cancel()
 
-    private fun EpisodeHistory.toItem(subject: SubjectCollectionInfo?): TvPlaybackHistoryItem? {
+    private fun EpisodeHistory.toItem(subject: SubjectCollectionInfo?, isImageBlurred: Boolean): TvPlaybackHistoryItem? {
         val history = toTvPlayHistory() ?: return null
         return TvPlaybackHistoryItem(
             history = history,
@@ -112,6 +114,7 @@ class TvPlaybackHistoryObserver(
                     ?: it.subjectInfo.tmdbArt?.primaryBackdrop?.large
                     ?: it.subjectInfo.imageLarge
             },
+            isImageBlurred = isImageBlurred,
         )
     }
 

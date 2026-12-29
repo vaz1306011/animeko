@@ -27,6 +27,7 @@ import me.him188.ani.datasources.api.Media
 import me.him188.ani.datasources.api.MediaProperties
 import me.him188.ani.datasources.api.source.MediaSourceKind
 import me.him188.ani.datasources.api.source.MediaSourceLocation
+import me.him188.ani.app.domain.mediasource.codec.MediaSourceTier
 import me.him188.ani.datasources.api.topic.EpisodeRange
 import me.him188.ani.datasources.api.topic.FileSize
 import me.him188.ani.datasources.api.topic.ResourceLocation
@@ -55,7 +56,11 @@ class MediaRaceTest {
         preferred: List<PreferredChannel> = emptyList(),
         includeOthers: Boolean = true,
         preferredFirst: Boolean = false,
-    ): MediaRace.Result<Playback> = MediaRace(preferred, includeOthers, timeout = 15.seconds, preferredFirst) { media, _ ->
+        tiers: Map<String, Int> = emptyMap(),
+    ): MediaRace.Result<Playback> = MediaRace(
+        preferred, includeOthers, timeout = 15.seconds,
+        MediaSelectorSourceTiers(tiers.mapValues { MediaSourceTier(it.value.toUInt()) }), preferredFirst,
+    ) { media, _ ->
         attempts += media.mediaId
         val time = delays.toMap()[media.mediaId] ?: awaitCancellation()
         delay(if (time < 0) -time else time)
@@ -71,6 +76,40 @@ class MediaRaceTest {
         assertEquals("b1", assertIs<MediaRace.Result.Won<Playback>>(result).candidate.result.mediaId)
         assertEquals(500, currentTime)
         assertEquals(setOf("a1", "b1", "c1"), attempts.toSet())
+    }
+
+    @Test
+    fun `higher tier source wins when it is ready shortly after`() = runTest {
+        val result = race(
+            MutableStateFlow(snapshot(source("a", media("a1")), source("b", media("b1")), source("c", media("c1")))),
+            "a1" to 500, "b1" to 900, "c1" to 1200,
+            tiers = mapOf("a" to 2, "b" to 1, "c" to 0),
+        )
+        assertEquals("c1", assertIs<MediaRace.Result.Won<Playback>>(result).candidate.result.mediaId)
+        assertEquals(1200, currentTime)
+        assertEquals(setOf("a1", "b1"), playbacks.filter { it.isClosed }.map { it.id }.toSet())
+    }
+
+    @Test
+    fun `slow higher tier source is only waited for a limited time`() = runTest {
+        val result = race(
+            MutableStateFlow(snapshot(source("a", media("a1")), source("b", media("b1")))),
+            "a1" to 500, "b1" to 3000,
+            tiers = mapOf("a" to 1, "b" to 0),
+        )
+        assertEquals("a1", assertIs<MediaRace.Result.Won<Playback>>(result).candidate.result.mediaId)
+        assertEquals(1500, currentTime)
+    }
+
+    @Test
+    fun `does not wait for lower tier sources`() = runTest {
+        val result = race(
+            MutableStateFlow(snapshot(source("a", media("a1")), source("b", media("b1")))),
+            "a1" to 500, "b1" to 600,
+            tiers = mapOf("a" to 0, "b" to 1),
+        )
+        assertEquals("a1", assertIs<MediaRace.Result.Won<Playback>>(result).candidate.result.mediaId)
+        assertEquals(500, currentTime)
     }
 
     @Test

@@ -10,6 +10,46 @@
 import AnimekoKit
 import SwiftUI
 
+@MainActor
+@Observable
+final class NsfwSettingsModel {
+    private(set) var mode: TvNsfwMode?
+
+    @ObservationIgnored
+    private var settings: TvNsfwSettings?
+
+    func start(application: TvApplication) {
+        guard settings == nil else { return }
+        settings = TvNsfwSettings(application: application) { [weak self] mode in
+            MainActor.assumeIsolated { self?.mode = mode }
+        }
+    }
+
+    deinit { settings?.close() }
+
+    func setMode(_ mode: TvNsfwMode) { settings?.setMode(mode: mode) }
+}
+
+private extension TvNsfwMode {
+    var title: String {
+        switch self {
+        case .hide: "隐藏"
+        case .blur: "模糊"
+        case .display: "显示"
+        default: name
+        }
+    }
+
+    var message: String {
+        switch self {
+        case .hide: "不在列表中显示"
+        case .blur: "在列表中模糊封面"
+        case .display: "与其他条目相同"
+        default: ""
+        }
+    }
+}
+
 /// 由所有账号共用的设置, 从「我的」打开. 布局与系统的「设置」相同: 左侧为图标和标题, 右侧为列表.
 struct SettingsView: View {
     let application: TvApplication
@@ -18,17 +58,26 @@ struct SettingsView: View {
     @State private var playback = PlaybackSettingsModel()
     @State private var source = SourceSettingsModel()
     @State private var danmaku = DanmakuSettingsModel()
+    @State private var nsfw = NsfwSettingsModel()
 
     var body: some View {
         SettingsPage(title: "设置", systemImage: "gearshape.fill", message: "由这台电视上的所有账号共用") {
             NavigationLink("播放") { PlaybackSettingsView(model: playback) }
             NavigationLink("数据源") { SourceSettingsView(model: source) }
             NavigationLink("弹幕") { DanmakuSettingsView(model: danmaku) }
+            if let mode = nsfw.mode {
+                SettingsPicker(
+                    title: "NSFW 内容", systemImage: "eye.slash",
+                    options: [TvNsfwMode.hide, .blur, .display], selection: mode, text: \.title,
+                    message: \.message, onSelect: nsfw.setMode
+                )
+            }
         }
         .onAppear {
             playback.start(application: application)
             source.start(application: application)
             danmaku.start(application: application)
+            nsfw.start(application: application)
         }
     }
 }
