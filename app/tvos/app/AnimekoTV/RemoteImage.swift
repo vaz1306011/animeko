@@ -8,8 +8,11 @@
  */
 
 import SwiftUI
+import os
 
-/// 加载网络图片, 加载前和失败时显示占位背景. 最近显示过的图片会立即显示.
+private let logger = Logger(subsystem: "org.openani.animeko.tvos", category: "image")
+
+/// 加载网络图片, 加载前和失败时显示占位背景, 失败后在显示期间自动重试. 最近显示过的图片会立即显示.
 struct RemoteImage: View {
     let url: String
     var isBlurred = false
@@ -64,6 +67,8 @@ final class RemoteImageLoader {
             directory: URL.cachesDirectory.appending(path: "images")
         )
         configuration.requestCachePolicy = .returnCacheDataElseLoad
+        // 连接停滞时尽快重试
+        configuration.timeoutIntervalForRequest = 15
         return URLSession(configuration: configuration)
     }()
 
@@ -71,13 +76,34 @@ final class RemoteImageLoader {
 
     func cachedImage(_ key: RemoteImageKey) -> UIImage? { images.object(forKey: key.cacheKey) }
 
-    /// - Returns: 加载失败时为 `nil`
+    /// 网络或服务器出错时一直重试, 直到加载成功或当前任务取消.
+    ///
+    /// - Returns: 取消, 图片不存在或无法解码时为 `nil`
     func image(_ key: RemoteImageKey) async -> UIImage? {
-        if let image = cachedImage(key) { return image }
-        guard let url = URL(string: key.url), let data = try? await data(from: url),
-              let original = UIImage(data: data),
+        guard let url = URL(string: key.url) else { return nil }
+        var retryDelay = 1
+        while !Task.isCancelled {
+            if let image = cachedImage(key) { return image }
+            do {
+                return await decode(try await data(from: url), key)
+            } catch {
+                if Task.isCancelled { return nil }
+                logger.error("failed to load \(key.url, privacy: .public): \(error, privacy: .public)")
+                if let error = error as? RemoteImageHTTPError, !error.isTemporary { return nil }
+            }
+            try? await Task.sleep(for: .seconds(retryDelay))
+            retryDelay = min(retryDelay * 2, 30)
+        }
+        return nil
+    }
+
+    private func decode(_ data: Data, _ key: RemoteImageKey) async -> UIImage? {
+        guard let original = UIImage(data: data),
               let image = await original.byPreparingThumbnail(ofSize: original.size.fitting(key.maxPixelLength))
-        else { return nil }
+        else {
+            logger.error("cannot decode \(key.url, privacy: .public)")
+            return nil
+        }
         let cost = image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
         images.setObject(image, forKey: key.cacheKey, cost: cost)
         return image
@@ -87,10 +113,17 @@ final class RemoteImageLoader {
     func data(from url: URL) async throws -> Data {
         let (data, response) = try await session.data(from: url)
         if let response = response as? HTTPURLResponse, response.statusCode != 200 {
-            throw URLError(.badServerResponse)
+            throw RemoteImageHTTPError(statusCode: response.statusCode)
         }
         return data
     }
+}
+
+private struct RemoteImageHTTPError: Error {
+    let statusCode: Int
+
+    /// 稍后重试可能成功. 例如 404 表示没有图片, 不需要重试
+    var isTemporary: Bool { statusCode >= 500 || statusCode == 408 || statusCode == 429 }
 }
 
 private extension RemoteImageKey {
