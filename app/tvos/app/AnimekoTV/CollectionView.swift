@@ -121,15 +121,15 @@ struct CollectionView: View {
                     ForEach(model.lists) { list in
                         let isSelected = list.type == model.type
                         CollectionListView(list: list)
-                            .opacity(isSelected ? 1 : 0)
                             .disabled(!isSelected)
                             .accessibilityHidden(!isSelected)
+                            .opacity(isSelected ? 1 : 0)
+                            .animation(.easeInOut(duration: 0.2), value: isSelected)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 // 只裁剪上方, 使封面不会显示在分类后面
                 .mask { Rectangle().padding([.horizontal, .bottom], -100) }
-                .animation(.easeInOut(duration: 0.2), value: model.type)
                 .focused($isListFocused)
                 // 先返回到分类, 再次按返回键才到标签栏
                 .onExitCommand { isTypePickerFocused = true }
