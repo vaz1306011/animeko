@@ -27,6 +27,7 @@ struct RootView: View {
     @State private var exploration: ExplorationModel
     @State private var account: AccountModel
     @State private var history: PlaybackHistoryModel
+    @State private var together = WatchTogetherModel()
     @State private var path = NavigationPath()
     @State private var isLoginPresented = false
     @Environment(\.scenePhase) private var scenePhase
@@ -73,7 +74,11 @@ struct RootView: View {
                     .id(route)
             }
         }
+        .environment(together)
         .task {
+            together.start(application: application) { subjectID, episodeID in
+                open(SubjectLink(subjectID: subjectID, episodeID: episodeID))
+            }
             exploration.start()
             account.start()
             openLaunchArguments()
@@ -82,6 +87,7 @@ struct RootView: View {
             if let link = SubjectLink(url: url) { open(link) }
         }
         .onChange(of: scenePhase) { _, phase in
+            together.setForeground(phase != .background)
             guard phase == .active else { return }
             application.syncPlayHistory()
             // 页面没有重新出现, 但日期可能已经变化

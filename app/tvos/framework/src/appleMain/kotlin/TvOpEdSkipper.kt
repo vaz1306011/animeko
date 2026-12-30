@@ -25,6 +25,7 @@ import me.him188.ani.app.data.network.AutoSkipRepository
 import me.him188.ani.app.data.repository.user.SettingsRepository
 import me.him188.ani.app.domain.media.player.prefetch.MediaPrefetchRequest
 import me.him188.ani.app.domain.media.player.prefetch.MediaTimeRange
+import me.him188.ani.app.domain.watchtogether.PlaybackAutomationGate
 import me.him188.ani.utils.coroutines.childScope
 import me.him188.ani.utils.logging.logger
 import me.him188.ani.utils.logging.warn
@@ -47,7 +48,7 @@ data class TvSkipSegment(
  *
  * 即将到达时还会提前下载跳过后的一段视频, 使跳过后可以立即播放.
  *
- * 片头和片尾的位置来自服务器的规则, 长度与上游相同. 设置中关闭时不会通知, 也不会提前下载.
+ * 片头和片尾的位置来自服务器的规则, 长度与上游相同. 设置中关闭, 或一起看时正在跟随房主时, 不会通知, 也不会提前下载.
  * 必须在主线程使用, 回调也在主线程执行.
  *
  * @param playback 正在播放 [episodeId]
@@ -67,7 +68,10 @@ class TvOpEdSkipper(
     init {
         scope.launch(Dispatchers.Main) {
             @OptIn(ExperimentalCoroutinesApi::class)
-            val segments = settings.videoScaffoldConfig.flow.map { it.autoSkipOpEd }.distinctUntilChanged()
+            val segments = combine(
+                settings.videoScaffoldConfig.flow.map { it.autoSkipOpEd },
+                application.koin.get<PlaybackAutomationGate>().suppressed,
+            ) { enabled, suppressed -> enabled && !suppressed }.distinctUntilChanged()
                 .flatMapLatest { enabled -> if (enabled) segments() else flowOf(emptyList()) }
             var current: TvSkipSegment? = null
             combine(segments, player.mediampPlayer.currentPositionMillis, ::Pair).collect { (segments, position) ->

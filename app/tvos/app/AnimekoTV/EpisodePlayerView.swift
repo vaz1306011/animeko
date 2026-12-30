@@ -445,10 +445,11 @@ struct EpisodePlayerView: View {
     let episodes: [TvEpisode]
 
     private enum Picker: Identifiable {
-        case source, episode, danmaku
+        case source, episode, danmaku, together
         var id: Self { self }
     }
 
+    @Environment(WatchTogetherModel.self) private var together
     @State private var model = EpisodePlayerModel()
     @State private var picker: Picker?
     /// 换集或换源后很快就能播放时, 只显示黑色背景, 避免加载进度一闪而过
@@ -479,6 +480,7 @@ struct EpisodePlayerView: View {
                     onTransportBarVisibilityChange: { model.isTransportBarVisible = $0 },
                     selectSource: { picker = .source },
                     selectEpisode: episodes.isEmpty ? nil : { picker = .episode },
+                    showTogether: { picker = .together },
                     restart: model.restart,
                     hasNextEpisode: model.nextEpisodeID != nil,
                     playNextEpisode: model.playNextEpisode
@@ -506,6 +508,8 @@ struct EpisodePlayerView: View {
                     match: model.matchDanmaku,
                     cancel: model.cancelDanmakuMatch
                 )
+            case .together:
+                WatchTogetherPanel(model: together)
             }
         }
         .task(id: model.isVideoVisible) {
@@ -603,6 +607,7 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
     let onTransportBarVisibilityChange: (Bool) -> Void
     let selectSource: () -> Void
     let selectEpisode: (() -> Void)?
+    let showTogether: () -> Void
     let restart: () -> Void
     let hasNextEpisode: Bool
     let playNextEpisode: () -> Void
@@ -749,6 +754,7 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
                 UIAction(title: option.speedText, state: option == speed ? .on : .off) { _ in selectSpeed(option) }
             }
         ))
+        items.append(UIAction(title: "一起看", image: UIImage(systemName: "person.2.wave.2")) { _ in showTogether() })
         return items
     }
 }

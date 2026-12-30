@@ -58,11 +58,13 @@ import me.him188.ani.app.domain.player.extension.SaveMediaPreferenceExtension
 import me.him188.ani.app.domain.player.extension.SwitchMediaOnNoPictureExtension
 import me.him188.ani.app.domain.player.extension.SwitchMediaOnPlayerErrorExtension
 import me.him188.ani.app.domain.player.extension.SwitchNextEpisodeExtension
+import me.him188.ani.app.domain.player.extension.WatchTogetherPlayerExtension
 import me.him188.ani.datasources.api.Media
 import me.him188.ani.utils.coroutines.childScope
 import me.him188.ani.utils.logging.logger
 import me.him188.ani.utils.logging.warn
 import org.openani.mediamp.MediaStatus
+import org.openani.mediamp.features.PlaybackSpeed
 import platform.AVFoundation.defaultRate
 import kotlin.time.Duration.Companion.seconds
 
@@ -172,6 +174,7 @@ class TvEpisodePlayback(
         extensions = listOf(
             PlaybackSpeedExtension.Factory(speed),
             RememberPlayProgressExtension,
+            WatchTogetherPlayerExtension,
             MarkAsWatchedExtension,
             SwitchNextEpisodeExtension.Factory { nextEpisodeFlow(subjectId, it).first() },
             SwitchMediaOnPlayerErrorExtension,
@@ -216,7 +219,8 @@ class TvEpisodePlayback(
             koin.get<SlowReadMonitor>().slowReads.collect { onSlowRead(it.isOpeningPreviewPending) }
         }
         backgroundScope.launch(Dispatchers.Main) {
-            speed.collect { speed ->
+            // 一起看时使用房主的倍速, 因此以播放器的倍速为准
+            player.mediampPlayer.features.getOrFail(PlaybackSpeed).valueFlow.distinctUntilChanged().collect { speed ->
                 // 系统播放界面继续播放时使用 defaultRate
                 player.avPlayer.defaultRate = speed
                 onSpeed(speed, settings.videoScaffoldConfig.flow.first().speedOptions())
