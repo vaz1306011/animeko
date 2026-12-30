@@ -55,8 +55,10 @@ final class DanmakuHostView: UIView {
     private var topTracks: [Item?] = []
     private var bottomTracks: [Item?] = []
 
-    /// 在设置和尺寸就绪之前收到的弹幕, 轨道建立后再放置
+    /// 等待放置的弹幕: 设置和尺寸还没有就绪, 或者正在测量文字
     private var pending: [(danmaku: TvDanmaku, placeTime: TimeInterval)] = []
+    private var isMeasuring = false
+    private let measureQueue = DispatchQueue(label: "org.openani.animeko.tvos.danmaku.measure", qos: .userInitiated)
 
     private var trackLayoutSize = CGSize.zero
 
@@ -77,8 +79,8 @@ final class DanmakuHostView: UIView {
         }
     }
 
-    /// 视频的第一帧画面是否已经显示. 声音可能先于画面开始播放, 此时视频的时间也在前进
-    var isReadyForDisplay = false
+    /// 视频的画面是否已经显示, 包括暂时保留的画面. 声音可能先于画面开始播放, 此时视频的时间也在前进
+    var isPictureVisible = false
 
     /// 设置以 960dp 宽的屏幕为基准, tvOS 的画布宽 1920pt.
     private var unit: CGFloat { bounds.width / 960 }
@@ -121,7 +123,8 @@ final class DanmakuHostView: UIView {
     }
 
     func add(_ danmaku: TvDanmaku) {
-        place(danmaku, at: clock)
+        pending.append((danmaku, clock))
+        placePending()
     }
 
     /// 清空屏幕, 并把 `list` 放到播放至 `playTimeMillis` 时应处的位置.
@@ -131,14 +134,10 @@ final class DanmakuHostView: UIView {
             clock - TimeInterval(playTimeMillis - danmaku.playTimeMillis) / 1000
         }
         let sorted = list.sorted { $0.playTimeMillis < $1.playTimeMillis }
-        for danmaku in sorted where danmaku.location == .floating {
-            place(danmaku, at: placeTime(danmaku))
-        }
         // 固定弹幕优先保留最新的
-        for danmaku in sorted.reversed() where danmaku.location != .floating {
-            place(danmaku, at: placeTime(danmaku))
-        }
-        updatePositions()
+        let ordered = sorted.filter { $0.location == .floating } + sorted.reversed().filter { $0.location != .floating }
+        pending = ordered.map { ($0, placeTime($0)) }
+        placePending()
     }
 
     // MARK: - 轨道
@@ -168,8 +167,37 @@ final class DanmakuHostView: UIView {
                 multiplier: item.multiplier, preferredTrack: index
             )
         }
-        for item in fixed { place(item.danmaku, at: item.placeTime) }
-        for (danmaku, placeTime) in pending { place(danmaku, at: placeTime) }
+        for item in fixed { place(item.danmaku, config: config, at: item.placeTime) }
+        self.pending = pending
+        placePending()
+    }
+
+    /// 放置 `pending` 中的弹幕. 遇到没有用过的文字时, 系统可能需要载入字体, 会阻塞约 0.1 秒,
+    /// 因此先在后台测量, 完成后再放置.
+    private func placePending() {
+        guard let config, bounds.width > 0, !isMeasuring else { return }
+        let texts = Set(pending.lazy.map(\.danmaku.text).filter { [textSizes] in textSizes[$0] == nil })
+        guard texts.isEmpty else {
+            isMeasuring = true
+            measureQueue.async { [font, weak self] in
+                let sizes = texts.map { ($0, Self.measure($0, font: font)) }
+                DispatchQueue.main.async { self?.finishMeasuring(sizes, font: font) }
+            }
+            return
+        }
+        let items = pending
+        pending = []
+        for (danmaku, placeTime) in items { place(danmaku, config: config, at: placeTime) }
+    }
+
+    private func finishMeasuring(_ sizes: [(String, CGSize)], font: UIFont) {
+        isMeasuring = false
+        // 测量期间可能修改了字号
+        if self.font == font {
+            if textSizes.count >= 1000 { textSizes = [:] }
+            textSizes.merge(sizes) { $1 }
+        }
+        placePending()
     }
 
     private func speed(_ config: TvDanmakuConfig, multiplier: CGFloat) -> CGFloat {
@@ -184,11 +212,7 @@ final class DanmakuHostView: UIView {
         for index in bottomTracks.indices { bottomTracks[index] = nil }
     }
 
-    private func place(_ danmaku: TvDanmaku, at placeTime: TimeInterval) {
-        guard let config, bounds.width > 0 else {
-            pending.append((danmaku, placeTime))
-            return
-        }
+    private func place(_ danmaku: TvDanmaku, config: TvDanmakuConfig, at placeTime: TimeInterval) {
         switch danmaku.location {
         case .top: placeFixed(danmaku, config: config, at: placeTime, tracks: &topTracks, fromBottom: false)
         case .bottom: placeFixed(danmaku, config: config, at: placeTime, tracks: &bottomTracks, fromBottom: true)
@@ -207,10 +231,13 @@ final class DanmakuHostView: UIView {
 
     private func textSize(_ text: String) -> CGSize {
         if let size = textSizes[text] { return size }
-        if textSizes.count >= 1000 { textSizes = [:] }
-        let size = NSAttributedString(string: text, attributes: [.font: font]).size()
+        let size = Self.measure(text, font: font)
         textSizes[text] = size
         return size
+    }
+
+    private static func measure(_ text: String, font: UIFont) -> CGSize {
+        NSAttributedString(string: text, attributes: [.font: font]).size()
     }
 
     private func placeFloating(
@@ -368,7 +395,7 @@ final class DanmakuHostView: UIView {
     /// 画面已经显示, 并且视频的时间正在前进
     private var isVideoMoving: Bool {
         guard let player else { return true }
-        guard isReadyForDisplay, let timebase = player.currentItem?.timebase else { return false }
+        guard isPictureVisible, let timebase = player.currentItem?.timebase else { return false }
         return CMTimebaseGetRate(timebase) > 0
     }
 

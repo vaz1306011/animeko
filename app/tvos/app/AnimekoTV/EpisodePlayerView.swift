@@ -103,15 +103,22 @@ final class EpisodePlayerModel {
         didSet {
             guard isReadyForDisplay != oldValue else { return }
             logger.notice("ready for display: \(self.isReadyForDisplay)")
-            danmakuView.isReadyForDisplay = isReadyForDisplay
+            updateDanmakuPicture()
             if isReadyForDisplay { hasShownPicture = true }
             restartNoPictureTimeout()
         }
     }
     /// 系统在后台释放了画面, 返回后还没有重新准备好. 期间显示离开时的画面
-    var isPictureHeld = false
+    var isPictureHeld = false {
+        didSet { updateDanmakuPicture() }
+    }
     /// 为 `false` 时显示加载界面
     var isVideoVisible: Bool { (isReadyForDisplay || isPictureHeld) && state?.videoState == .loaded }
+
+    /// 重新连接播放器时视频仍在播放, 只是保留了之前的画面, 因此弹幕继续滚动
+    private func updateDanmakuPicture() {
+        danmakuView.isPictureVisible = isReadyForDisplay || isPictureHeld
+    }
 
     /// 新的界面可能在移除旧界面之前就准备好, 因此忽略旧界面之后的通知
     func updateReadyForDisplay(_ isReady: Bool, from controller: AVPlayerViewController) {
