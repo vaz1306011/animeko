@@ -15,6 +15,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import me.him188.ani.app.data.models.preference.HlsAdFilteringMode
+import me.him188.ani.app.data.models.preference.VideoEnhancementDefaultMode
 import me.him188.ani.app.data.models.preference.VideoScaffoldConfig
 import me.him188.ani.app.data.repository.user.SettingsRepository
 import me.him188.ani.utils.coroutines.childScope
@@ -47,6 +48,17 @@ enum class TvAdFilterMode(internal val upstream: HlsAdFilteringMode) {
     OFF(HlsAdFilteringMode.OFF),
 }
 
+/** 画质增强的档位. 画面由界面处理 */
+enum class TvVideoEnhancement(internal val upstream: VideoEnhancementDefaultMode) {
+    OFF(VideoEnhancementDefaultMode.OFF),
+    PERFORMANCE(VideoEnhancementDefaultMode.PERFORMANCE),
+    QUALITY(VideoEnhancementDefaultMode.QUALITY),
+}
+
+/** 开始播放时的画质增强档位 */
+internal val VideoScaffoldConfig.defaultVideoEnhancement: TvVideoEnhancement
+    get() = TvVideoEnhancement.entries.first { it.upstream == videoEnhancementDefaultMode }
+
 class TvPlaybackSettingsState internal constructor(
     private val enabledOptions: Set<TvPlaybackOption>,
     /** 开始播放时的倍速 */
@@ -61,6 +73,8 @@ class TvPlaybackSettingsState internal constructor(
     /** 跳过片头和片尾时跳过的秒数. 较短的剧集使用固定的长度 */
     val skipSeconds: Int,
     val adFilterMode: TvAdFilterMode,
+    /** 开始播放时的画质增强档位 */
+    val videoEnhancement: TvVideoEnhancement,
 ) {
     fun isEnabled(option: TvPlaybackOption): Boolean = option in enabledOptions
 }
@@ -100,6 +114,7 @@ class TvPlaybackSettings(
                         adFilterMode = TvAdFilterMode.entries.first {
                             it.upstream == config.effectiveHlsAdFilteringMode
                         },
+                        videoEnhancement = config.defaultVideoEnhancement,
                     ),
                 )
             }
@@ -126,6 +141,9 @@ class TvPlaybackSettings(
 
     /** 从下一次加载视频时开始生效. */
     fun setAdFilterMode(mode: TvAdFilterMode) = update { copy(hlsAdFilteringMode = mode.upstream) }
+
+    /** 从下一次播放时开始生效. */
+    fun setVideoEnhancement(mode: TvVideoEnhancement) = update { copy(videoEnhancementDefaultMode = mode.upstream) }
 
     fun close() = scope.cancel()
 
