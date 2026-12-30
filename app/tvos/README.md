@@ -131,6 +131,12 @@ xcrun simctl spawn booted log stream --predicate 'subsystem == "org.openani.anim
 
 「我的」页面右侧显示播放记录，每集一条，按今天、昨天和更早分组，选择后从上次的位置继续播放，长按可以打开详情或删除记录。`TvPlaybackHistoryObserver` 提供数据。记录中没有剧照，因此只为屏幕上的条目加载详情；加载前不知道是否为 NSFW，因此只显示文字。
 
+## 一起看
+
+从「我的」或播放时控制栏的「一起看」加入房间，与其他平台使用相同的房间，需要登录。`TvWatchTogether` 把上游的 `WatchTogetherManager` 提供给界面，播放由 `WatchTogetherPlayerExtension` 同步。加入后，视频加载完成时先暂停，等待房主开始播放。
+
+跟随房主时，会自动打开房主正在观看的剧集，倍速与房主相同，并且不自动连播，不显示跳过片头和片尾的按钮。房间由整台电视共用：重新启动 App 或切换账号后，会用当前的账号重新加入上次的房间。
+
 ## 进度条预览
 
 播放 MP4 时，`CachedVideoPlaybackPreparer` 通过本机服务提供视频，由 `ParallelRangeCache` 用多个连接下载：先下载播放所需的索引，再下载播放位置之后的内容，并在内存中保留最多 96 MB。播放器正在读取的部分优先使用单独的连接，预载下一集的优先级较低。数据源的服务器通常限制每个连接的速度，因此这样可以加快首次加载和跳转。HLS、其他格式和不支持 Range 的服务器由播放器直接播放。

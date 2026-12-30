@@ -59,6 +59,7 @@ struct AccountView: View {
     @Binding var isLoginPresented: Bool
     let openSubject: (SubjectRoute) -> Void
 
+    @Environment(WatchTogetherModel.self) private var together
     @FocusState private var focusedEpisode: Int32?
 
     var body: some View {
@@ -105,6 +106,9 @@ struct AccountView: View {
                 .disabled(history.sections.isEmpty)
             if model.user == nil {
                 Button { isLoginPresented = true } label: { MenuLabel(title: model.loginTitle, systemImage: "qrcode") }
+            }
+            NavigationLink { WatchTogetherView(model: together) } label: {
+                MenuLabel(title: "一起看", systemImage: "person.wave.2")
             }
             NavigationLink { AccountsView(application: application, app: app, model: model) } label: {
                 MenuLabel(title: "切换账号", systemImage: "person.2")
