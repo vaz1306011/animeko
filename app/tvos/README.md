@@ -157,7 +157,7 @@ AVFoundation 不支持视频的编码时不会报错，只播放声音。`Episod
 
 拖动进度条时，由系统播放界面在上方显示目标位置的画面。系统只为 MP4 和带有 I-frame 播放列表的 HLS 显示预览，因此 `IFrameHlsPlaybackPreparer` 会为点播 HLS 生成 I-frame 播放列表，并通过本机服务提供给播放器。它把每个分片的第一个关键帧作为预览，精度为分片的长度，通常是几秒。直播没有预览。
 
-系统读取一个预览画面超过 2 秒时，会在这次播放中关闭预览，并且不通知 App。打开视频时读取的是视频中间的一个画面，因此 `CachedVideoPlaybackPreparer` 会在播放器打开视频前先下载它，最多等待 1.5 秒。播放 MP4 时，`SlowReadMonitor` 会在播放器等待过久时通知界面，`EpisodePlayerModel` 等到继续播放并收起控制栏后，把系统播放界面重新连接到播放器，使预览再次显示，期间画面会停顿片刻。HLS 的分片由播放器直接下载，因此没有这个处理。
+系统读取一个预览画面超过 2 秒时，会在这次播放中关闭预览，并且不通知 App。打开视频时读取的是视频中间的一个画面，因此 `CachedVideoPlaybackPreparer` 会在播放器打开视频前先下载它，最多等待 1.5 秒。播放 MP4 时，`SlowReadMonitor` 会在播放器等待过久时通知界面，`EpisodePlayerModel` 等到继续播放并收起控制栏后，把系统播放界面重新连接到播放器，使预览再次显示，期间画面会停顿片刻，声音和弹幕继续。HLS 的分片由播放器直接下载，因此没有这个处理。
 
 ## 从后台返回
 
@@ -187,7 +187,7 @@ e -l objc -- (void)[[BGTaskScheduler sharedScheduler] _simulateLaunchForTaskWith
 
 ## 弹幕
 
-加载、匹配、过滤和时间轴使用上游的 `EpisodeDanmakuLoader`。上游的绘制（`danmaku/ui`）依赖 Compose，因此由 `DanmakuHostView` 用 Core Animation 绘制，放置规则与上游相同。弹幕图片在后台线程生成并缓存，避免跳转后重新填充弹幕时卡住界面。弹幕设置以 960dp 宽的屏幕为基准换算。
+加载、匹配、过滤和时间轴使用上游的 `EpisodeDanmakuLoader`。上游的绘制（`danmaku/ui`）依赖 Compose，因此由 `DanmakuHostView` 用 Core Animation 绘制，放置规则与上游相同。文字的测量和弹幕图片的绘制都在后台线程进行并缓存：跳转后需要重新填充弹幕，没有用过的文字还需要系统载入字体，都可能卡住界面。弹幕设置以 960dp 宽的屏幕为基准换算。
 
 `TvDanmakuSettings` 读写上游的弹幕设置和屏蔽规则，各项的范围和每级的大小与 Android TV 版相同。「我的」中的设置包含所有项目；播放时向下轻扫出现的「弹幕」面板只有常用的：开关、匹配弹幕、字号、不透明度、显示区域和速度。调整时，`DanmakuHostView` 会把屏幕上的弹幕留在原来的位置，只移除放不下的。
 
