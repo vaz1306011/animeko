@@ -139,7 +139,7 @@ xcrun simctl spawn booted log stream --predicate 'subsystem == "org.openani.anim
 
 HEVC 视频的标记为 `hev1` 时，AVFoundation 只播放声音而没有画面，因此本机服务会把 MP4 索引中的 `hev1` 换成 `hvc1`，杜比视界的 `dvhe` 换成 `dvh1`。HLS 没有这个限制。索引中没有解码参数的视频无法这样播放，视为播放失败。
 
-播放 8 秒后仍没有画面时，例如 AVFoundation 不支持视频的编码，`SwitchMediaOnNoPictureExtension` 会停止播放并自动换源。
+AVFoundation 不支持视频的编码时不会报错，只播放声音。`EpisodePlayerModel` 在开始播放时检查编码，AV1、VP9 和 10 位 H.264 等无法解码的视频会立即停止，并由 `SwitchMediaOnNoPictureExtension` 自动换源。播放器没有找到视频时，例如 TS 分片中的 HEVC，在 1 秒后换源。检查不出来的，播放 8 秒后仍没有画面时换源。
 
 续播 HLS 时，`IFrameHlsPlaybackPreparer` 在主播放列表中用 `#EXT-X-START` 写入续播位置，使播放器直接从该处加载，而不是先下载片头再跳转。
 

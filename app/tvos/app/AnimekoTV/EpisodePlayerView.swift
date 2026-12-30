@@ -117,19 +117,30 @@ final class EpisodePlayerModel {
         isReadyForDisplay = isReady
     }
 
-    /// 播放器无法解码视频时不报错, 只播放声音. 播放 8 秒后仍没有画面时换源
+    /// 播放器无法解码视频时不报错, 只播放声音, 因此需要换源.
+    ///
+    /// 开始播放时, 如果已经知道无法解码, 就立即换源. 播放器没有找到视频时等待 1 秒, 其他情况 8 秒后仍没有画面时换源.
     private func restartNoPictureTimeout() {
         noPictureTimeout?.cancel()
         noPictureTimeout = nil
         guard status == .playing, !hasShownPicture else { return }
+        let item = avPlayer?.currentItem
         noPictureTimeout = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(8))
+            let support = await item?.videoSupport() ?? .unknown
+            if !Task.isCancelled, support == .undecodable { self?.reportNoPicture("undecodable video") }
+            guard support != .undecodable else { return }
+            try? await Task.sleep(for: .seconds(support == .missing ? 1 : 8))
             guard !Task.isCancelled, let self else { return }
-            // 不在前台时可能没有画面, 因此重新计时
-            guard UIApplication.shared.applicationState == .active else { return restartNoPictureTimeout() }
-            logger.error("playing without picture")
-            playback?.reportNoPicture()
+            // 不在前台时可能没有画面, 因此重新计时. 等待期间找到视频时也是如此
+            guard UIApplication.shared.applicationState == .active, support != .missing || item?.videoTracks.isEmpty == true
+            else { return restartNoPictureTimeout() }
+            reportNoPicture(support == .missing ? "no video track" : "timeout")
         }
+    }
+
+    private func reportNoPicture(_ reason: String) {
+        logger.error("playing without picture: \(reason)")
+        playback?.reportNoPicture()
     }
 
     private func handleSlowRead(isOpeningPreviewPending: Bool) {
@@ -744,6 +755,42 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
 
 /// 进入后台或重新连接播放器时保留当前的画面, 显示到视频重新准备好为止.
 ///
+private enum VideoSupport {
+    /// 播放器没有找到视频, 例如 TS 分片中的 HEVC
+    case missing
+    case undecodable
+    /// 播放器认为可以解码, 但不一定有画面
+    case unknown
+}
+
+private extension AVPlayerItem {
+    /// 准备好播放后才有结果
+    var videoTracks: [AVAssetTrack] { tracks.compactMap(\.assetTrack).filter { $0.mediaType == .video } }
+
+    /// 播放器能否解码视频
+    func videoSupport() async -> VideoSupport {
+        let videos = videoTracks
+        if videos.isEmpty { return .missing }
+        for video in videos {
+            guard let (isDecodable, formats) = try? await video.load(.isDecodable, .formatDescriptions) else { return .unknown }
+            if isDecodable, !formats.contains(where: \.isHighBitDepthH264) { return .unknown }
+        }
+        return .undecodable
+    }
+}
+
+private extension CMFormatDescription {
+    /// 是否为 10 位以上的 H.264. 系统不能解码, 但 `isDecodable` 仍为 `true`
+    var isHighBitDepthH264: Bool {
+        guard mediaSubType == .h264,
+              let atoms = extensions[.sampleDescriptionExtensionAtoms]?.propertyListRepresentation as? [String: Any],
+              let configuration = atoms["avcC"] as? Data, configuration.count > 1
+        else { return false }
+        // 第二个字节为 profile: High 10, High 4:2:2 和 High 4:4:4 Predictive
+        return [110, 122, 244].contains(configuration[configuration.startIndex + 1])
+    }
+}
+
 /// 系统在 App 进入后台后释放视频的画面, 返回后需要重新解码, 期间没有画面. 重新连接播放器时也是如此.
 @MainActor
 private final class PictureHolder: NSObject {
