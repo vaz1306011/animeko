@@ -215,7 +215,6 @@ class TvEpisodePlayback(
         backgroundScope.launch(Dispatchers.Main) {
             koin.get<SlowReadMonitor>().slowReads.collect { onSlowRead(it.isOpeningPreviewPending) }
         }
-        backgroundScope.launch(Dispatchers.Main) { TvVolumeNormalizer(koin, player.mediampPlayer).run() }
         backgroundScope.launch(Dispatchers.Main) {
             speed.collect { speed ->
                 // 系统播放界面继续播放时使用 defaultRate

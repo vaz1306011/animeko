@@ -124,8 +124,7 @@ class CachedVideoPlaybackPreparer(
             "Connection: close",
         ).joinToString("\r\n", postfix = "\r\n\r\n")
         sink.write(header.encodeToByteArray())
-        val isBackground = request.headers["priority"] == BACKGROUND_PRIORITY
-        cache.read(range, isBackground) { bytes, offset, length -> sink.write(bytes, offset, length) }
+        cache.read(range) { bytes, offset, length -> sink.write(bytes, offset, length) }
     }
 
     private companion object {
@@ -138,9 +137,6 @@ class CachedVideoPlaybackPreparer(
         private const val PRELOAD_SIZE = 4L * 1024 * 1024
     }
 }
-
-/** `Priority` 请求头的值, 表示播放不依赖这个请求. 是 RFC 9218 中最低的优先级 */
-internal const val BACKGROUND_PRIORITY = "u=7"
 
 /** 解析 `bytes=1-2`, `bytes=1-` 或 `bytes=-2`. 无效或超出 [size] 时返回 `null`. */
 internal fun parseRange(header: String, size: Long): LongRange? {
