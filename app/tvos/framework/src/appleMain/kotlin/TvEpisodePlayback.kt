@@ -138,6 +138,7 @@ class TvEpisodePlaybackState(
  * @param onState 剧集, 加载状态或可选资源变化时调用
  * @param onSpeed 倍速变化时调用, 参数为当前倍速和可以选择的倍速
  * @param onNextEpisode 下一集变化时调用, 参数为剧集 ID. 没有下一集或下一集还没有播出时为 `null`
+ * @param onVideoEnhancement 开始播放时调用一次, 参数为设置的画质增强档位
  * @param onSlowRead 播放器读取视频等待过久时调用, 参数为 [SlowRead.isOpeningPreviewPending]
  */
 class TvEpisodePlayback(
@@ -148,6 +149,7 @@ class TvEpisodePlayback(
     private val onState: (TvEpisodePlaybackState) -> Unit,
     onSpeed: (Float, List<Float>) -> Unit,
     onNextEpisode: (Int?) -> Unit,
+    onVideoEnhancement: (TvVideoEnhancement) -> Unit,
     onSlowRead: (Boolean) -> Unit,
 ) {
     private val koin = application.koin
@@ -214,6 +216,9 @@ class TvEpisodePlayback(
         }
         backgroundScope.launch(Dispatchers.Main) {
             player.mediampPlayer.state.collect { if (it.mediaStatus == MediaStatus.Opening) noPictureMediaId.value = null }
+        }
+        backgroundScope.launch(Dispatchers.Main) {
+            onVideoEnhancement(settings.videoScaffoldConfig.flow.first().defaultVideoEnhancement)
         }
         backgroundScope.launch(Dispatchers.Main) {
             koin.get<SlowReadMonitor>().slowReads.collect { onSlowRead(it.isOpeningPreviewPending) }

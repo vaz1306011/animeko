@@ -8,6 +8,11 @@
 
 /* Begin PBXBuildFile section */
 		A11E0000000000000000001D /* TopShelf.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = A11E00000000000000000011 /* TopShelf.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		A11E00000000000000000200 /* VideoEnhancementRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11E00000000000000000100 /* VideoEnhancementRenderer.swift */; };
+		A11E00000000000000000201 /* Anime4K_Restore_CNN_S.glsl in Resources */ = {isa = PBXBuildFile; fileRef = A11E00000000000000000101 /* Anime4K_Restore_CNN_S.glsl */; };
+		A11E00000000000000000202 /* Anime4K_Restore_CNN_M.glsl in Resources */ = {isa = PBXBuildFile; fileRef = A11E00000000000000000102 /* Anime4K_Restore_CNN_M.glsl */; };
+		A11E00000000000000000203 /* Anime4K_Upscale_CNN_x2_M.glsl in Resources */ = {isa = PBXBuildFile; fileRef = A11E00000000000000000103 /* Anime4K_Upscale_CNN_x2_M.glsl */; };
+		A11E00000000000000000204 /* ewa_lanczossharp.frag in Resources */ = {isa = PBXBuildFile; fileRef = A11E00000000000000000104 /* ewa_lanczossharp.frag */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -37,6 +42,11 @@
 /* Begin PBXFileReference section */
 		A11E00000000000000000001 /* AnimekoTV.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = AnimekoTV.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A11E00000000000000000011 /* TopShelf.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = TopShelf.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		A11E00000000000000000100 /* VideoEnhancementRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "VideoEnhancementRenderer.swift"; path = "../../ios/Animeko/VideoEnhancementRenderer.swift"; sourceTree = SOURCE_ROOT; };
+		A11E00000000000000000101 /* Anime4K_Restore_CNN_S.glsl */ = {isa = PBXFileReference; lastKnownFileType = text; name = "Anime4K_Restore_CNN_S.glsl"; path = "../../../utils/video-enhancement-shader-provider/src/commonMain/composeResources/files/shaders/Anime4K_Restore_CNN_S.glsl"; sourceTree = SOURCE_ROOT; };
+		A11E00000000000000000102 /* Anime4K_Restore_CNN_M.glsl */ = {isa = PBXFileReference; lastKnownFileType = text; name = "Anime4K_Restore_CNN_M.glsl"; path = "../../../utils/video-enhancement-shader-provider/src/commonMain/composeResources/files/shaders/Anime4K_Restore_CNN_M.glsl"; sourceTree = SOURCE_ROOT; };
+		A11E00000000000000000103 /* Anime4K_Upscale_CNN_x2_M.glsl */ = {isa = PBXFileReference; lastKnownFileType = text; name = "Anime4K_Upscale_CNN_x2_M.glsl"; path = "../../../utils/video-enhancement-shader-provider/src/commonMain/composeResources/files/shaders/Anime4K_Upscale_CNN_x2_M.glsl"; sourceTree = SOURCE_ROOT; };
+		A11E00000000000000000104 /* ewa_lanczossharp.frag */ = {isa = PBXFileReference; lastKnownFileType = text; name = "ewa_lanczossharp.frag"; path = "../../../utils/video-enhancement-shader-provider/src/commonMain/composeResources/files/shaders/exo-effects/ewa_lanczossharp.frag"; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -79,6 +89,7 @@
 				A11E00000000000000000002 /* AnimekoTV */,
 				A11E00000000000000000012 /* TopShelf */,
 				A11E0000000000000000001E /* Config */,
+				A11E00000000000000000020 /* Upstream */,
 				A11E00000000000000000005 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -90,6 +101,18 @@
 				A11E00000000000000000011 /* TopShelf.appex */,
 			);
 			name = Products;
+			sourceTree = "<group>";
+		};
+		A11E00000000000000000020 /* Upstream */ = {
+			isa = PBXGroup;
+			children = (
+				A11E00000000000000000100 /* VideoEnhancementRenderer.swift */,
+				A11E00000000000000000101 /* Anime4K_Restore_CNN_S.glsl */,
+				A11E00000000000000000102 /* Anime4K_Restore_CNN_M.glsl */,
+				A11E00000000000000000103 /* Anime4K_Upscale_CNN_x2_M.glsl */,
+				A11E00000000000000000104 /* ewa_lanczossharp.frag */,
+			);
+			name = Upstream;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -170,6 +193,10 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A11E00000000000000000201 /* Anime4K_Restore_CNN_S.glsl in Resources */,
+				A11E00000000000000000202 /* Anime4K_Restore_CNN_M.glsl in Resources */,
+				A11E00000000000000000203 /* Anime4K_Upscale_CNN_x2_M.glsl in Resources */,
+				A11E00000000000000000204 /* ewa_lanczossharp.frag in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -205,6 +232,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A11E00000000000000000200 /* VideoEnhancementRenderer.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

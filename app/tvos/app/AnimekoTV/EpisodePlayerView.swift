@@ -23,6 +23,8 @@ final class EpisodePlayerModel {
     /// 加载完成前为 `nil`
     private(set) var danmakuCount: Int32?
     private(set) var speedOptions: [Float] = []
+    /// 本次播放的画质增强档位
+    var videoEnhancement = TvVideoEnhancement.off
     /// 没有可以播放的下一集时为 `nil`
     private(set) var nextEpisodeID: Int32?
     /// 播放进度所在的片头或片尾. 在此期间显示控制栏时, 也显示跳过按钮
@@ -195,6 +197,9 @@ final class EpisodePlayerModel {
             },
             onNextEpisode: { [weak self] episodeID in
                 MainActor.assumeIsolated { self?.nextEpisodeID = episodeID?.int32Value }
+            },
+            onVideoEnhancement: { [weak self] mode in
+                MainActor.assumeIsolated { self?.videoEnhancement = mode }
             },
             onSlowRead: { [weak self] isOpeningPreviewPending in
                 MainActor.assumeIsolated {
@@ -473,6 +478,8 @@ struct EpisodePlayerView: View {
                     speed: model.speed,
                     speedOptions: model.speedOptions,
                     selectSpeed: model.selectSpeed,
+                    videoEnhancement: model.videoEnhancement,
+                    selectVideoEnhancement: { model.videoEnhancement = $0 },
                     skipSegment: model.skipSegment,
                     isSkipPrompted: model.isSkipPrompted,
                     isSkipButtonVisible: model.isSkipButtonVisible,
@@ -600,6 +607,8 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
     let speed: Float
     let speedOptions: [Float]
     let selectSpeed: (Float) -> Void
+    let videoEnhancement: TvVideoEnhancement
+    let selectVideoEnhancement: (TvVideoEnhancement) -> Void
     let skipSegment: TvSkipSegment?
     let isSkipPrompted: Bool
     let isSkipButtonVisible: Bool
@@ -616,6 +625,7 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
     struct MenuState: Equatable {
         let speed: Float
         let speedOptions: [Float]
+        let videoEnhancement: TvVideoEnhancement
         let canSelectEpisode: Bool
     }
 
@@ -623,6 +633,7 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
     final class Coordinator: NSObject, @preconcurrency AVPlayerViewControllerDelegate {
         var readyObservation: NSKeyValueObservation?
         var pictureHolder: PictureHolder?
+        let enhancementView = VideoEnhancementView()
         var previewRestoreCount = 0
         /// 设置菜单前为 `nil`
         var menuState: MenuState?
@@ -660,6 +671,11 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
             context.coordinator.pictureHolder = PictureHolder(
                 controller: controller, overlay: overlay, onChange: onPictureHeldChange
             )
+            // 位于 PictureHolder 保留的画面之下
+            let enhancementView = context.coordinator.enhancementView
+            enhancementView.frame = overlay.bounds
+            enhancementView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            overlay.insertSubview(enhancementView, at: 0)
         }
         controller.delegate = context.coordinator
         context.coordinator.previewRestoreCount = previewRestoreCount
@@ -679,6 +695,7 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
     static func dismantleUIViewController(_ container: PlayerContainerController, coordinator: Coordinator) {
         let controller = container.playerController
         coordinator.readyObservation = nil
+        coordinator.enhancementView.setPlayer(nil)
         let onReadyForDisplayChange = coordinator.onReadyForDisplayChange
         let pictureHolder = coordinator.pictureHolder
         coordinator.pictureHolder = nil
@@ -694,6 +711,8 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
         controller.view.isUserInteractionEnabled = isVisible
         if controller.player !== player { controller.player = player }
         let coordinator = context.coordinator
+        coordinator.enhancementView.setPlayer(player)
+        coordinator.enhancementView.mode = videoEnhancement
         if coordinator.previewRestoreCount != previewRestoreCount {
             coordinator.previewRestoreCount = previewRestoreCount
             // 更新界面时不能修改界面的状态
@@ -701,7 +720,8 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
         }
         // 剧集列表可能在播放开始后才加载完成
         let menuState = MenuState(
-            speed: speed, speedOptions: speedOptions, canSelectEpisode: selectEpisode != nil
+            speed: speed, speedOptions: speedOptions, videoEnhancement: videoEnhancement,
+            canSelectEpisode: selectEpisode != nil
         )
         if coordinator.menuState != menuState {
             coordinator.menuState = menuState
@@ -754,6 +774,16 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
                 UIAction(title: option.speedText, state: option == speed ? .on : .off) { _ in selectSpeed(option) }
             }
         ))
+        if VideoEnhancementView.isSupported {
+            items.append(UIMenu(
+                title: "画质增强", image: UIImage(systemName: "wand.and.stars"), options: .singleSelection,
+                children: TvVideoEnhancement.selectable.map { option in
+                    UIAction(title: option.title, state: option == videoEnhancement ? .on : .off) { _ in
+                        selectVideoEnhancement(option)
+                    }
+                }
+            ))
+        }
         items.append(UIAction(title: "一起看", image: UIImage(systemName: "person.2.wave.2")) { _ in showTogether() })
         return items
     }

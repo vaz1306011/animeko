@@ -137,6 +137,12 @@ xcrun simctl spawn booted log stream --predicate 'subsystem == "org.openani.anim
 
 跟随房主时，会自动打开房主正在观看的剧集，倍速与房主相同，并且不自动连播，不显示跳过片头和片尾的按钮。房间由整台电视共用：重新启动 App 或切换账号后，会用当前的账号重新加入上次的房间。
 
+## 画质增强
+
+在播放设置中选择默认档位，播放时可以在控制栏的「画质增强」菜单中临时切换。档位和着色器与 iOS 版相同：Xcode 工程直接引用 `app/ios` 的 `VideoEnhancementRenderer.swift` 和 `utils/video-enhancement-shader-provider` 中的 Anime4K 着色器。
+
+`VideoEnhancementView` 把增强后的画面叠在系统播放界面的视频之上、弹幕之下，视频仍由系统播放界面播放。HDR 视频、选择了内嵌字幕和渲染失败时不增强。需要 A11 或更新的芯片，因此 Apple TV HD 和第一代 Apple TV 4K 不显示这些选项。
+
 ## 进度条预览
 
 播放 MP4 时，`CachedVideoPlaybackPreparer` 通过本机服务提供视频，由 `ParallelRangeCache` 用多个连接下载：先下载播放所需的索引，再下载播放位置之后的内容，并在内存中保留最多 96 MB。播放器正在读取的部分优先使用单独的连接，预载下一集的优先级较低。数据源的服务器通常限制每个连接的速度，因此这样可以加快首次加载和跳转。HLS、其他格式和不支持 Range 的服务器由播放器直接播放。

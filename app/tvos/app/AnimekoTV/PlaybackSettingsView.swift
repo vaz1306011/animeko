@@ -39,6 +39,8 @@ final class PlaybackSettingsModel {
     func setSkipSeconds(_ seconds: Int32) { settings?.setSkipSeconds(seconds: seconds) }
 
     func setAdFilterMode(_ mode: TvAdFilterMode) { settings?.setAdFilterMode(mode: mode) }
+
+    func setVideoEnhancement(_ mode: TvVideoEnhancement) { settings?.setVideoEnhancement(mode: mode) }
 }
 
 struct PlaybackSettingsView: View {
@@ -86,6 +88,13 @@ struct PlaybackSettingsView: View {
                     options: [TvAdFilterMode.all, .smart, .off], selection: state.adFilterMode, text: \.title,
                     message: \.message, onSelect: model.setAdFilterMode
                 )
+                if VideoEnhancementView.isSupported {
+                    SettingsPicker(
+                        title: "默认画质增强", systemImage: "wand.and.stars",
+                        options: TvVideoEnhancement.selectable, selection: state.videoEnhancement, text: \.title,
+                        message: \.message, onSelect: model.setVideoEnhancement
+                    )
+                }
             }
         }
     }
@@ -111,6 +120,28 @@ private extension TvAdFilterMode {
         case .all: "过滤所有数据源。识别广告会让视频晚 1-4 秒开播，最多 8 秒"
         case .smart: "只过滤订阅标记为含有广告的数据源。无法播放时可以关闭"
         case .off: "不过滤视频中插入的广告"
+        default: ""
+        }
+    }
+}
+
+extension TvVideoEnhancement {
+    static let selectable: [TvVideoEnhancement] = [.off, .performance, .quality]
+
+    var title: String {
+        switch self {
+        case .off: "关闭"
+        case .performance: "性能优先"
+        case .quality: "最高质量"
+        default: name
+        }
+    }
+
+    var message: String {
+        switch self {
+        case .off: "显示原来的画面"
+        case .performance: "用 Anime4K 修复线条，适合大部分视频"
+        case .quality: "用 Anime4K 修复线条并放大到两倍，画面卡顿时请使用性能优先"
         default: ""
         }
     }
