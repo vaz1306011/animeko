@@ -721,7 +721,7 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
     private func skipAction(_ state: TvSkipState) -> UIAction {
         let name = state.segment.isEnding ? "片尾" : "片头"
         return UIAction(
-            title: state.isUpcoming ? "取消跳过\(name)" : "跳过\(name)",
+            title: state.isUpcoming ? "即将跳过\(name)，按下取消" : "跳过\(name)",
             image: UIImage(systemName: state.isUpcoming ? "xmark" : "forward.end.fill")
         ) { _ in performSkipAction() }
     }
