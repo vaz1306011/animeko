@@ -18,7 +18,7 @@ private let logger = Logger(subsystem: "org.openani.animeko.tvos", category: "en
 ///
 /// 系统播放界面仍然正常播放. 以下情况不增强, 直接显示它的画面: HDR 视频, 因为渲染器只输出 SDR;
 /// 选择了内嵌字幕, 因为字幕由系统绘制在视频上, 会被遮住; 以及渲染失败.
-final class VideoEnhancementView: UIView {
+final class VideoEnhancementView: UIView, MTKViewDelegate {
     /// 渲染器使用的 `dispatchThreads` 从 A11 开始支持, 因此不包括 Apple TV HD 和第一代 Apple TV 4K
     static let isSupported: Bool = {
         #if targetEnvironment(simulator)
@@ -43,6 +43,9 @@ final class VideoEnhancementView: UIView {
     private var attachTask: Task<Void, Never>?
     /// 当前视频的内嵌字幕
     private var subtitles: (item: AVPlayerItem, group: AVMediaSelectionGroup)?
+    /// 已经提交给 GPU 的帧数, 与 `RawMetalRenderer.completedPresentations` 对应
+    private var submittedCount = 0
+    private var lastSubmitTime: CFTimeInterval = 0
     private var attached: (item: AVPlayerItem, output: AVPlayerItemVideoOutput)?
 
     override init(frame: CGRect) {
@@ -161,7 +164,7 @@ final class VideoEnhancementView: UIView {
         view.backgroundColor = .clear
         view.clearColor = MTLClearColorMake(0, 0, 0, 0)
         view.preferredFramesPerSecond = 60
-        view.delegate = renderer
+        view.delegate = self
         view.isPaused = UIApplication.shared.applicationState == .background
         addSubview(view)
         metalView = view
@@ -175,6 +178,7 @@ final class VideoEnhancementView: UIView {
         metalView?.delegate = nil
         metalView?.removeFromSuperview()
         metalView = nil
+        submittedCount = 0
         guard let attached else { return }
         attached.item.remove(attached.output)
         self.attached = nil
@@ -182,6 +186,26 @@ final class VideoEnhancementView: UIView {
             renderer.output = nil
             renderer.clearFrame()
         }
+    }
+
+    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
+        renderer?.mtkView(view, drawableSizeWillChange: size)
+    }
+
+    /// 最多同时处理两帧. `MTKView` 共有三个 drawable, 用完后主线程会停下来等待 GPU, 弹幕和播放控件也会卡住,
+    /// 因此 GPU 跟不上时跳过一些帧.
+    func draw(in view: MTKView) {
+        guard let renderer else { return }
+        let completedCount = renderer.completedPresentations.value
+        let now = CACurrentMediaTime()
+        // 渲染器可能取出了一帧但没有提交, 或者重新提交了同一帧, 因此需要校正
+        if submittedCount < completedCount || now - lastSubmitTime > 0.5 { submittedCount = completedCount }
+        guard submittedCount - completedCount < 2 else { return }
+        let lastFrameTime = renderer.lastFrameTime
+        renderer.draw(in: view)
+        guard renderer.lastFrameTime != lastFrameTime else { return }
+        submittedCount += 1
+        lastSubmitTime = now
     }
 
     @objc

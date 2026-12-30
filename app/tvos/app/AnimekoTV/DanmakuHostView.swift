@@ -62,13 +62,19 @@ final class DanmakuHostView: UIView {
 
     private var clock: TimeInterval = 0
     private var displayLink: CADisplayLink?
+    /// 上一次刷新的 `targetTimestamp`
+    private var lastTargetTimestamp: TimeInterval?
 
     /// 弹幕所在的视频. 没有视频时, 弹幕只由 `isPlaying` 控制
     weak var player: AVPlayer?
 
     /// 播放器在缓冲时也可能是播放状态, 因此还需要检查 `isVideoMoving`
     var isPlaying = false {
-        didSet { displayLink?.isPaused = !isPlaying }
+        didSet {
+            displayLink?.isPaused = !isPlaying
+            // 暂停的时间不计入弹幕的时间
+            if !isPlaying { lastTargetTimestamp = nil }
+        }
     }
 
     /// 视频的第一帧画面是否已经显示. 声音可能先于画面开始播放, 此时视频的时间也在前进
@@ -349,10 +355,13 @@ final class DanmakuHostView: UIView {
     }
 
     @objc private func tick(_ link: CADisplayLink) {
+        // 掉帧时两次刷新的间隔大于一帧, 按实际的间隔前进才能与视频同步
+        let elapsed = link.targetTimestamp - (lastTargetTimestamp ?? link.timestamp)
+        lastTargetTimestamp = link.targetTimestamp
         guard isVideoMoving else { return }
         isHidden = false
-        // 限制单帧步长, 避免卡顿后弹幕瞬移
-        clock += min(link.targetTimestamp - link.timestamp, 0.1)
+        // 限制单次步长, 避免长时间卡顿后弹幕瞬移
+        clock += min(elapsed, 0.1)
         updatePositions()
     }
 
