@@ -20,10 +20,11 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
 import me.him188.ani.app.data.network.AutoSkipRepository
 import me.him188.ani.app.data.repository.user.SettingsRepository
+import me.him188.ani.app.domain.media.player.prefetch.MediaPrefetchRequest
+import me.him188.ani.app.domain.media.player.prefetch.MediaTimeRange
 import me.him188.ani.utils.coroutines.childScope
 import me.him188.ani.utils.logging.logger
 import me.him188.ani.utils.logging.warn
@@ -44,15 +45,19 @@ data class TvSkipSegment(
 /**
  * 在播放进度位于片头或片尾时通知界面, 由用户决定是否 [skip]. 不再使用时必须 [close].
  *
- * 片头和片尾的位置来自服务器的规则, 长度与上游相同. 设置中关闭时不会通知.
+ * 即将到达时还会提前下载跳过后的一段视频, 使跳过后可以立即播放.
+ *
+ * 片头和片尾的位置来自服务器的规则, 长度与上游相同. 设置中关闭时不会通知, 也不会提前下载.
  * 必须在主线程使用, 回调也在主线程执行.
  *
+ * @param playback 正在播放 [episodeId]
  * @param onSegment 进入片头或片尾时调用, 离开时参数为 `null`
  */
 class TvOpEdSkipper(
     application: TvApplication,
     private val player: TvPlayer,
-    episodeId: Int,
+    playback: TvEpisodePlayback,
+    private val episodeId: Int,
     onSegment: (TvSkipSegment?) -> Unit,
 ) {
     private val settings = application.koin.get<SettingsRepository>()
@@ -62,25 +67,30 @@ class TvOpEdSkipper(
     init {
         scope.launch(Dispatchers.Main) {
             @OptIn(ExperimentalCoroutinesApi::class)
-            settings.videoScaffoldConfig.flow.map { it.autoSkipOpEd }.distinctUntilChanged()
-                .flatMapLatest { enabled -> if (enabled) currentSegment(episodeId) else flowOf(null) }
-                .distinctUntilChanged()
-                .collect { onSegment(it) }
+            val segments = settings.videoScaffoldConfig.flow.map { it.autoSkipOpEd }.distinctUntilChanged()
+                .flatMapLatest { enabled -> if (enabled) segments() else flowOf(emptyList()) }
+            var current: TvSkipSegment? = null
+            combine(segments, player.mediampPlayer.currentPositionMillis, ::Pair).collect { (segments, position) ->
+                playback.prefetchController.setPrefetchRequest(findSkipPrefetch(segments, position))
+                val segment = segments.firstOrNull { position in it.startMillis..<it.endMillis }
+                if (segment != current) {
+                    current = segment
+                    onSegment(segment)
+                }
+            }
         }
     }
 
-    private fun currentSegment(episodeId: Int): Flow<TvSkipSegment?> {
-        val segments = combine(
-            repository.rulesFlow(episodeId).catch {
-                logger.warn(it) { "Failed to fetch OP/ED rules, episodeId=$episodeId" }
-                emit(emptyList())
-            },
-            player.mediampPlayer.mediaProperties.mapNotNull { it?.durationMillis?.milliseconds },
-            settings.videoScaffoldConfig.flow.map { it.opEdSkipDuration }.distinctUntilChanged(),
-        ) { startTimes, videoLength, skipDuration -> createSkipSegments(startTimes, videoLength, skipDuration) }
-        return combine(segments, player.mediampPlayer.currentPositionMillis) { list, position ->
-            list.firstOrNull { position in it.startMillis..<it.endMillis }
-        }
+    private fun segments(): Flow<List<TvSkipSegment>> = combine(
+        repository.rulesFlow(episodeId).catch {
+            logger.warn(it) { "Failed to fetch OP/ED rules, episodeId=$episodeId" }
+            emit(emptyList())
+        },
+        // 切换视频时为 null, 此时不能使用上一个视频的长度
+        player.mediampPlayer.mediaProperties.map { it?.durationMillis?.milliseconds }.distinctUntilChanged(),
+        settings.videoScaffoldConfig.flow.map { it.opEdSkipDuration }.distinctUntilChanged(),
+    ) { startTimes, videoLength, skipDuration ->
+        createSkipSegments(startTimes, videoLength ?: Duration.ZERO, skipDuration)
     }
 
     /** 跳到 [segment] 的结尾 */
@@ -91,6 +101,20 @@ class TvOpEdSkipper(
     private companion object {
         private val logger = logger<TvOpEdSkipper>()
     }
+}
+
+/** 提前多久开始下载, 以及下载多长的内容, 与上游相同 */
+private const val PREFETCH_LEAD_MILLIS = 30_000L
+private const val PREFETCH_MILLIS = 30_000L
+
+/** 即将到达或位于片头或片尾时, 返回跳过后需要的内容. 等到片段之前的内容都缓冲好后才下载. */
+internal fun findSkipPrefetch(segments: List<TvSkipSegment>, position: Long): MediaPrefetchRequest? {
+    val segment = segments.firstOrNull { position in it.startMillis - PREFETCH_LEAD_MILLIS..<it.endMillis }
+        ?: return null
+    return MediaPrefetchRequest(
+        range = MediaTimeRange(segment.endMillis, segment.endMillis + PREFETCH_MILLIS),
+        requireBufferedUntilMillis = segment.startMillis,
+    )
 }
 
 /**

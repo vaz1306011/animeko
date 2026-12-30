@@ -378,10 +378,12 @@ final class EpisodePlayerModel {
     }
 
     private func observeOpEd(episodeID: Int32) {
-        guard let application, let player else { return }
+        guard let application, let player, let playback else { return }
         skipper?.close()
         updateSkipSegment(nil)
-        skipper = TvOpEdSkipper(application: application, player: player, episodeId: episodeID) { [weak self] segment in
+        skipper = TvOpEdSkipper(
+            application: application, player: player, playback: playback, episodeId: episodeID
+        ) { [weak self] segment in
             MainActor.assumeIsolated { self?.updateSkipSegment(segment) }
         }
     }
