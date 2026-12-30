@@ -18,6 +18,7 @@ import me.him188.ani.app.data.models.preference.HlsAdFilteringMode
 import me.him188.ani.app.data.models.preference.VideoScaffoldConfig
 import me.him188.ani.app.data.repository.user.SettingsRepository
 import me.him188.ani.utils.coroutines.childScope
+import kotlin.time.Duration.Companion.seconds
 
 /** 只有开和关的播放设置 */
 enum class TvPlaybackOption {
@@ -51,6 +52,14 @@ class TvPlaybackSettingsState internal constructor(
     /** 开始播放时的倍速 */
     val speed: Float,
     val speedOptions: List<Float>,
+    /** 播放时可以选择的最低和最高倍速 */
+    val minSpeed: Float,
+    val maxSpeed: Float,
+    /** [minSpeed] 和 [maxSpeed] 各自可以选择的值, 使两者至少相差一级 */
+    val minSpeedOptions: List<Float>,
+    val maxSpeedOptions: List<Float>,
+    /** 跳过片头和片尾时跳过的秒数. 较短的剧集使用固定的长度 */
+    val skipSeconds: Int,
     val adFilterMode: TvAdFilterMode,
 ) {
     fun isEnabled(option: TvPlaybackOption): Boolean = option in enabledOptions
@@ -83,6 +92,11 @@ class TvPlaybackSettings(
                         },
                         speed = config.playbackSpeed,
                         speedOptions = config.speedOptions(),
+                        minSpeed = config.minPlaybackSpeed,
+                        maxSpeed = config.maxPlaybackSpeed,
+                        minSpeedOptions = supportedSpeeds.filter { it < config.maxPlaybackSpeed },
+                        maxSpeedOptions = supportedSpeeds.filter { it > config.minPlaybackSpeed },
+                        skipSeconds = config.opEdSkipDuration.inWholeSeconds.toInt(),
                         adFilterMode = TvAdFilterMode.entries.first {
                             it.upstream == config.effectiveHlsAdFilteringMode
                         },
@@ -105,6 +119,11 @@ class TvPlaybackSettings(
 
     fun setSpeed(speed: Float) = update { copy(playbackSpeed = speed) }
 
+    /** 默认倍速和长按时的倍速也会限制在新的范围内. */
+    fun setSpeedRange(min: Float, max: Float) = update { withPlaybackSpeedRange(min..max) }
+
+    fun setSkipSeconds(seconds: Int) = update { copy(opEdSkipDuration = seconds.seconds) }
+
     /** 从下一次加载视频时开始生效. */
     fun setAdFilterMode(mode: TvAdFilterMode) = update { copy(hlsAdFilteringMode = mode.upstream) }
 
@@ -115,6 +134,9 @@ class TvPlaybackSettings(
     }
 }
 
-/** 可以选择的倍速, 每级 0.25 */
+/** 播放器支持的倍速, 每级 0.25 */
+private val supportedSpeeds = (1..16).map { it * 0.25f }
+
+/** 可以选择的倍速 */
 internal fun VideoScaffoldConfig.speedOptions(): List<Float> =
-    (1..16).map { it * 0.25f }.filter { it in minPlaybackSpeed..maxPlaybackSpeed }
+    supportedSpeeds.filter { it in minPlaybackSpeed..maxPlaybackSpeed }

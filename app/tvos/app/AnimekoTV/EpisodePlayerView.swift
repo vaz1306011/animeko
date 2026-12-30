@@ -753,8 +753,6 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
     }
 }
 
-/// 进入后台或重新连接播放器时保留当前的画面, 显示到视频重新准备好为止.
-///
 private enum VideoSupport {
     /// 播放器没有找到视频, 例如 TS 分片中的 HEVC
     case missing
@@ -791,6 +789,8 @@ private extension CMFormatDescription {
     }
 }
 
+/// 进入后台或重新连接播放器时保留当前的画面, 显示到视频重新准备好为止.
+///
 /// 系统在 App 进入后台后释放视频的画面, 返回后需要重新解码, 期间没有画面. 重新连接播放器时也是如此.
 @MainActor
 private final class PictureHolder: NSObject {

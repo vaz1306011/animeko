@@ -117,7 +117,7 @@ xcrun simctl spawn booted log stream --predicate 'subsystem == "org.openani.anim
 
 ## 播放与进度同步
 
-选源、自动换源、连播、续播和标记看过使用上游的 `EpisodeFetchSelectPlayState` 及其扩展，由 `TvEpisodePlayback` 装配。`TvPlaybackSettings` 读写上游的播放设置，包括自动连播、自动标记看过、出错时自动换源、倍速和过滤贴片广告。过滤广告与其他平台相同，默认只过滤订阅标记为含有广告的数据源，修改后从下一次加载视频时开始生效。
+选源、自动换源、连播、续播和标记看过使用上游的 `EpisodeFetchSelectPlayState` 及其扩展，由 `TvEpisodePlayback` 装配。`TvPlaybackSettings` 读写上游的播放设置，包括自动连播、自动标记看过、跳过片头和片尾及其长度、出错时自动换源、倍速及其范围和过滤贴片广告。过滤广告与其他平台相同，默认只过滤订阅标记为含有广告的数据源，修改后从下一次加载视频时开始生效。
 
 播放时在控制栏的「倍速」菜单中选择倍速。菜单通过 mediamp 设置倍速，因此暂停、缓冲和切换剧集后仍然有效；系统自带的倍速菜单不经过 mediamp，已隐藏。
 

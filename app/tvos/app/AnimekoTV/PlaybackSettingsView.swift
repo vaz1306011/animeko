@@ -34,6 +34,10 @@ final class PlaybackSettingsModel {
 
     func setSpeed(_ speed: Float) { settings?.setSpeed(speed: speed) }
 
+    func setSpeedRange(min: Float, max: Float) { settings?.setSpeedRange(min: min, max: max) }
+
+    func setSkipSeconds(_ seconds: Int32) { settings?.setSkipSeconds(seconds: seconds) }
+
     func setAdFilterMode(_ mode: TvAdFilterMode) { settings?.setAdFilterMode(mode: mode) }
 }
 
@@ -54,6 +58,12 @@ struct PlaybackSettingsView: View {
                         SettingsLabel(title: option.title, message: option.message)
                     }
                 }
+                SettingsPicker(
+                    title: "跳过片头和片尾的长度", systemImage: "forward.end",
+                    options: [80, 85, 90], selection: state.skipSeconds, text: { "\($0) 秒" },
+                    onSelect: model.setSkipSeconds
+                )
+                .disabled(!state.isEnabled(option: .skipOpEd))
                 // 一直显示这一行, 否则插入时会丢失焦点
                 SettingsPicker(
                     title: "默认倍速", systemImage: "gauge.with.needle",
@@ -61,6 +71,16 @@ struct PlaybackSettingsView: View {
                     onSelect: model.setSpeed
                 )
                 .disabled(state.isEnabled(option: .rememberSpeed))
+                SettingsPicker(
+                    title: "最低倍速", systemImage: "tortoise",
+                    options: state.minSpeedOptions.map(\.floatValue), selection: state.minSpeed, text: \.speedText,
+                    onSelect: { model.setSpeedRange(min: $0, max: state.maxSpeed) }
+                )
+                SettingsPicker(
+                    title: "最高倍速", systemImage: "hare",
+                    options: state.maxSpeedOptions.map(\.floatValue), selection: state.maxSpeed, text: \.speedText,
+                    onSelect: { model.setSpeedRange(min: state.minSpeed, max: $0) }
+                )
                 SettingsPicker(
                     title: "过滤贴片广告", systemImage: "rectangle.badge.minus",
                     options: [TvAdFilterMode.all, .smart, .off], selection: state.adFilterMode, text: \.title,
