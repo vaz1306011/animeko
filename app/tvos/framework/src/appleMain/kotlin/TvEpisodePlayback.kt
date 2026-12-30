@@ -141,7 +141,7 @@ class TvEpisodePlaybackState(
 class TvEpisodePlayback(
     private val application: TvApplication,
     private val player: TvPlayer,
-    internal val subjectId: Int,
+    private val subjectId: Int,
     episodeId: Int,
     private val onState: (TvEpisodePlaybackState) -> Unit,
     onSpeed: (Float, List<Float>) -> Unit,
