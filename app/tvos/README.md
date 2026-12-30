@@ -109,6 +109,8 @@ xcrun simctl spawn booted log stream --predicate 'subsystem == "org.openani.anim
 
 遥控器的播放和暂停由系统播放界面直接作用于 `AVPlayer`，mediamp 通过 KVO 得知变化。升级 mediamp 或 Kotlin 后，用遥控器暂停并确认状态变为 `PAUSED`，即可检查 KVO observer 是否正常。
 
+播放结束后，mediamp 忽略 `AVPlayer` 的变化。从结尾拖动回去继续播放时，由 `TvPlayer` 让 mediamp 恢复播放，否则弹幕会静止，播放进度也不更新。
+
 ## 数据源设置
 
 `TvSourceSettings` 读写上游的数据源、订阅和自动选源设置：字幕语言和清晰度的优先顺序、快速选源、等待优先数据源的时间、是否使用没有字幕的资源，以及是否启用上次为番剧选择、但已停用的数据源。只显示在线数据源，因为 tvOS 版没有 BT。
