@@ -218,7 +218,7 @@ internal class ParallelRangeCache(
     /**
      * 依次把 [range] 的内容交给 [write], 还没有下载的部分会等待. 下载失败时抛出 [IOException].
      *
-     * @param isBackground 播放不依赖的读取, 例如测量响度. 优先级低于播放器的读取, 并且不提前下载之后的内容
+     * @param isBackground 播放不依赖的读取, 例如预载下一集. 优先级低于播放器的读取, 并且不提前下载之后的内容
      */
     suspend fun read(
         range: LongRange,

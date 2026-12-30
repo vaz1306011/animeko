@@ -39,7 +39,7 @@ final class PlaybackSettingsModel {
 
 struct PlaybackSettingsView: View {
     private static let options: [TvPlaybackOption] = [
-        .autoPlayNext, .autoMarkWatched, .skipOpEd, .autoSwitchSource, .normalizeVolume, .rememberSpeed,
+        .autoPlayNext, .autoMarkWatched, .skipOpEd, .autoSwitchSource, .rememberSpeed,
     ]
 
     let model: PlaybackSettingsModel
@@ -104,7 +104,6 @@ private extension TvPlaybackOption {
         case .skipOpEd: "跳过片头和片尾"
         case .autoSwitchSource: "出错时自动换源"
         case .rememberSpeed: "记住倍速"
-        case .normalizeVolume: "统一音量"
         default: name
         }
     }
@@ -116,7 +115,6 @@ private extension TvPlaybackOption {
         case .skipOpEd: "播放到片头或片尾时显示跳过按钮，只对部分剧集有效"
         case .autoSwitchSource: "视频无法播放时尝试其他数据源"
         case .rememberSpeed: "播放时选择的倍速也用于之后的播放"
-        case .normalizeVolume: "降低较响视频的音量，使不同番剧和数据源的音量接近"
         default: ""
         }
     }

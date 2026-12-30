@@ -133,7 +133,7 @@ xcrun simctl spawn booted log stream --predicate 'subsystem == "org.openani.anim
 
 ## 进度条预览
 
-播放 MP4 时，`CachedVideoPlaybackPreparer` 通过本机服务提供视频，由 `ParallelRangeCache` 用多个连接下载：先下载播放所需的索引，再下载播放位置之后的内容，并在内存中保留最多 96 MB。播放器正在读取的部分优先使用单独的连接，测量响度和预载下一集的优先级较低。数据源的服务器通常限制每个连接的速度，因此这样可以加快首次加载和跳转。HLS、其他格式和不支持 Range 的服务器由播放器直接播放。
+播放 MP4 时，`CachedVideoPlaybackPreparer` 通过本机服务提供视频，由 `ParallelRangeCache` 用多个连接下载：先下载播放所需的索引，再下载播放位置之后的内容，并在内存中保留最多 96 MB。播放器正在读取的部分优先使用单独的连接，预载下一集的优先级较低。数据源的服务器通常限制每个连接的速度，因此这样可以加快首次加载和跳转。HLS、其他格式和不支持 Range 的服务器由播放器直接播放。
 
 系统会在 App 挂起一段时间后回收本机服务的监听 socket，因此回到前台时，`ForegroundRestoringHlsProxyServer` 会检查能否连接，不能时在原来的端口上重新监听，使播放器从暂停的位置继续播放。
 
@@ -150,14 +150,6 @@ HEVC 视频的标记为 `hev1` 时，AVFoundation 只播放声音而没有画面
 ## 从后台返回
 
 系统在 App 进入后台后释放视频的画面，返回后需要重新准备。`PictureHolder` 在进入后台时保留当前的画面，返回后显示到视频准备好为止，期间不显示加载界面。
-
-## 统一音量
-
-不同番剧和数据源的响度可能相差很大。`TvVolumeNormalizer` 在播放时由 `MediaLoudnessMeter` 估计视频的整体响度，再把播放器的音量调整到 -24 LUFS（日本电视节目的标准）。同一个视频内音量固定，不压缩动态范围。默认关闭，可以在设置页开启。
-
-响度按 ITU-R BS.1770 计算，只下载并解码均匀分布的 12 段声音，每段几秒。支持 MP4 和点播 HLS；下载在开始播放后进行，缓冲时暂停。得到结果之前使用上一个视频的音量，之后在 1 秒内逐渐调整；无法估计时恢复原来的音量。
-
-`AVPlayer` 只能降低音量，因此低于 -24 LUFS 的视频保持原来的音量。系统不支持用 `MTAudioProcessingTap` 处理 HLS，因此不能实时调整。
 
 ## 跳过片头和片尾
 

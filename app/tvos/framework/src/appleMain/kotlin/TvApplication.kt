@@ -44,8 +44,6 @@ import me.him188.ani.app.domain.media.hls.HttpsPlaybackPreparer
 import me.him188.ani.app.domain.media.hls.IFrameHlsPlaybackPreparer
 import me.him188.ani.app.domain.media.hls.PlatformHlsPlaybackPreparer
 import me.him188.ani.app.domain.media.hls.SlowReadMonitor
-import me.him188.ani.app.domain.media.loudness.MediaLoudnessMeter
-import me.him188.ani.app.domain.media.loudness.VolumeNormalizationSetting
 import me.him188.ani.app.domain.media.resolver.ApiVideoMediaResolver
 import me.him188.ani.app.domain.media.resolver.HttpStreamingMediaResolver
 import me.him188.ani.app.domain.media.resolver.MediaResolver
@@ -211,8 +209,6 @@ private fun getTvosModules(context: IosContext, scope: CoroutineScope) = module 
             getSourceInstances = get(),
         )
     }
-    single { VolumeNormalizationSetting(context.dataStores.preferencesStore) }
-    single { MediaLoudnessMeter(get()) }
     single { TraditionalDanmakuFilter(context.dataStores.preferencesStore) }
     single<MediaResolver> { get<PlaybackPreparation>().resolver }
     single<HlsPlaybackPreparer> { get<PlaybackPreparation>().preparer }
