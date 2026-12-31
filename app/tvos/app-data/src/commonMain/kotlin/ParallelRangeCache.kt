@@ -20,12 +20,10 @@ import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -33,49 +31,40 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.io.IOException
-import me.him188.ani.app.domain.foundation.HttpClientProvider
-import me.him188.ani.app.domain.foundation.getForVideo
 import me.him188.ani.app.domain.foundation.videoHeaders
-import me.him188.ani.utils.ktor.ScopedHttpClient
-import me.him188.ani.utils.ktor.UnsafeScopedHttpClientApi
-import me.him188.ani.utils.logging.info
 import me.him188.ani.utils.logging.logger
 import me.him188.ani.utils.logging.warn
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
-import kotlin.time.TimeSource
 
 /**
- * 把远端文件分块下载到内存, 同时使用多个连接, 并保留最近使用的分块. 不再使用时必须 [close].
+ * 用 [connections] 把远端文件分块下载到内存, 并保留最近使用的分块. 不再使用时必须 [close].
  *
- * 服务器限制的是每个连接的速度. 同一个 client 的请求会共用一个 HTTP/2 连接, 因此每个 [Connection] 使用不同的 client.
+ * 用于 MP4 文件和 HLS 的分片, 与视频的格式无关.
  *
- * 下载的优先级从高到低为: 正在读取的分块, MP4 的索引 (`moov`), 视频中间的预览画面和开始播放的位置,
- * 后台读取的分块, 读取位置之后的分块.
- * 索引可能位于文件末尾, 播放器要先读到它才能开始播放, 因此打开时就下载.
+ * 下载的优先级从高到低为: 正在读取的分块, [prioritize] 指定的分块, 后台读取的分块, 读取位置之后的分块.
  *
- * 打开视频时, 系统播放界面会读取视频中间的一帧, 2 秒内没有得到结果就会在这次播放中关闭拖动进度条时的预览.
- * 播放器同时还会读取播放位置附近的几个小段, 预览要等它们完成. 因此索引下载后就同时下载这一帧和开始播放的位置,
- * 见 [awaitMiddlePreview].
- *
- * 其他预览画面也有相同的时间限制. 正在读取的分块优先使用单独的连接, 不与提前的下载竞争,
- * 并且从分块中间开始读取时, 先下载读取位置之后的部分, 需要时才下载之前的部分. 正在读取的分块下载较慢时,
- * 用另一个连接同时下载剩余的部分.
- *
- * 读取到的索引中, AVFoundation 不支持的视频标记会被替换, 见 [Mp4VideoTag].
+ * 正在读取的分块优先使用单独的连接, 不与提前的下载竞争, 并且从分块中间开始读取时, 先下载读取位置之后的部分,
+ * 需要时才下载之前的部分. 正在读取的分块下载较慢时, 用另一个连接同时下载剩余的部分.
  */
-@OptIn(UnsafeScopedHttpClientApi::class)
 internal class ParallelRangeCache(
-    httpClientProvider: HttpClientProvider,
+    private val connections: VideoConnections,
     private val uri: String,
     private val headers: Map<String, String>,
-    private val slowReadMonitor: SlowReadMonitor,
 ) : AutoCloseable {
+    /** 通知读取的进度, 见 [read] */
+    interface ReadListener {
+        /** 需要的内容还没有下载. 之后总是会调用 [onWaitEnd] */
+        suspend fun onWaitBegin()
+        suspend fun onWaitEnd()
+
+        /** 已经读完 [range] */
+        suspend fun onRead(range: LongRange)
+    }
+
     private class Chunk(origin: Int) {
         val data = ByteArray(CHUNK_SIZE)
 
@@ -83,7 +72,7 @@ internal class ParallelRangeCache(
         val progress = MutableStateFlow<ChunkProgress?>(ChunkProgress(origin))
         var job: Job? = null
 
-        /** 开始下载时正在读取. 不计入 [MAX_DOWNLOADS] */
+        /** 开始下载时正在读取. 不计入 [VideoConnections.MAX_DOWNLOADS] */
         var isUrgent = false
         val isDownloading get() = job?.isActive == true
     }
@@ -93,23 +82,6 @@ internal class ParallelRangeCache(
      * @param isBackground 播放不依赖的读取, 见 [read]
      */
     private class Reader(val start: Long, var position: Long, val isShort: Boolean, val isBackground: Boolean)
-
-    private class Connection(private val scopedClient: ScopedHttpClient) {
-        private val ticket = scopedClient.borrow()
-        val client get() = ticket.client
-        var activeDownloads = 0
-
-        fun close() = scopedClient.returnClient(ticket)
-    }
-
-    /** [HttpClientProvider] 对相同的参数返回同一个 client, 因此使用不同的 `maxRequestsPerHost`. 它在 Apple 平台没有其他作用 */
-    private val connections = List(MAX_DOWNLOADS) {
-        Connection(httpClientProvider.getForVideo(maxRequestsPerHost = it + 1))
-    }
-
-    /** 只用于正在读取的分块 */
-    private val urgentConnection =
-        Connection(httpClientProvider.getForVideo(maxRequestsPerHost = MAX_DOWNLOADS + 1))
 
     /** 以下状态都只在此 scope 的单线程 dispatcher 中访问 */
     private val stateDispatcher = Dispatchers.Default.limitedParallelism(1)
@@ -131,148 +103,49 @@ internal class ParallelRangeCache(
 
     /** 最近的后台读取所在的分块. 同样在读取结束后继续下载 */
     private var recentBackgroundRead: Int? = null
-    private var indexChunks: IntRange = IntRange.EMPTY
 
-    private val createdAt = TimeSource.Monotonic.markNow()
-    private val playerWaits = ReadWaits()
+    /** [prioritize] 指定的分块, 以及需要的内容在其中的开始位置 */
+    private val requiredChunks = LinkedHashMap<Int, Int>()
 
-    /** 视频中间的预览画面和开始播放的位置所在的分块, 以及需要的内容在其中的开始位置 */
-    private var initialChunks: Map<Int, Int> = emptyMap()
-    private var middlePreview: Deferred<LongRange?>? = null
+    /** 首个响应中的 `Content-Type`. 在 [open] 之后有效 */
+    var contentType: String? = null
+        private set
 
-    /** 播放器还没有读完的中间的预览画面. 没有这个画面或已经读完时为 `null` */
-    private var pendingMiddlePreview: LongRange? = null
-
-    /** 索引的位置. 未知时为 `null` */
-    private var indexOffset: Long? = null
-    private val videoTagsMutex = Mutex()
-    private var videoTags: List<Mp4VideoTag>? = null
-
-    init {
-        scope.coroutineContext.job.invokeOnCompletion {
-            connections.forEach { it.close() }
-            urgentConnection.close()
-        }
+    /** 开始下载, 返回文件大小. 服务器不支持 Range 时返回 `null`. 下载失败时抛出异常. */
+    suspend fun open(): Long? {
+        withContext(stateDispatcher) { startDownload(0, origin = 0, isUrgent = false) }
+        return openedSize.await()
     }
 
-    /**
-     * 开始下载, 返回文件大小. 服务器不支持 Range, 或文件不是 MP4 时返回 `null`. 下载失败时抛出异常.
-     *
-     * @param startPositionMillis 开始播放的位置
-     */
-    suspend fun open(startPositionMillis: Long): Long? {
-        val first = withContext(stateDispatcher) { startDownload(0, origin = 0, isUrgent = false) }
-        scope.launch { connectForUrgentReads() }
-        val size = openedSize.await() ?: return null
-        val filled = first.progress.first { it == null || it.availableEnd(0) >= minOf(HEADER_SIZE.toLong(), size) }
-            ?.availableEnd(0) ?: throw IOException("Failed to download the beginning")
-        if (filled < 8 || first.data.decodeToString(4, 8) != "ftyp") return null
-        val offset = findIndexOffset(size, ::readBytes)
-        withContext(stateDispatcher) {
-            indexOffset = offset
-            // 位于开头时会随第一个分块下载
-            if (offset != null && offset >= filled && size - offset <= MAX_INDEX_SIZE) {
-                indexChunks = chunkIndex(offset)..chunkIndex(size - 1)
+    /** 优先下载 [ranges], 先添加的优先级较高. 不等待下载完成. 必须在 [open] 之后调用. */
+    suspend fun prioritize(ranges: List<LongRange>) = withContext(stateDispatcher) {
+        for (range in ranges) {
+            for (index in chunkIndex(range.first)..chunkIndex(range.last)) {
+                val origin = (range.first - index.toLong() * CHUNK_SIZE).coerceAtLeast(0).toInt()
+                requiredChunks[index] = minOf(origin, requiredChunks[index] ?: origin)
             }
-            schedule()
         }
-        if (offset != null) middlePreview = scope.async { downloadInitialChunks(offset, size, startPositionMillis) }
-        return size
+        schedule()
     }
 
-    /** 等待视频中间的预览画面下载完成. 没有这个画面或下载失败时直接返回. 必须在 [open] 之后调用. */
-    suspend fun awaitMiddlePreview() {
-        val frame = middlePreview?.await() ?: return
-        try {
-            readOriginal(frame) { _, _, _ -> }
-        } catch (e: IOException) {
-            // 只影响预览
-            logger.warn(e) { "Failed to download the middle preview" }
-        }
-    }
-
-    /** 返回视频中间的预览画面的范围 */
-    private suspend fun downloadInitialChunks(indexOffset: Long, size: Long, startPositionMillis: Long): LongRange? {
-        try {
-            val track = findVideoTrack(indexOffset, size, ::readBytes) ?: return null
-            val preview = track.middlePreviewFrame()
-            pendingMiddlePreview = preview
-            val start = if (startPositionMillis > 0) track.keyFrameBefore(startPositionMillis) else null
-            initialChunks = buildMap {
-                for (frame in listOfNotNull(preview, start)) {
-                    for (index in chunkIndex(frame.first)..chunkIndex(frame.last)) {
-                        val origin = (frame.first - index.toLong() * CHUNK_SIZE).coerceAtLeast(0).toInt()
-                        put(index, minOf(origin, get(index) ?: origin))
-                    }
-                }
-            }
-            schedule()
-            return preview
-        } catch (e: Exception) {
-            if (e is CancellationException) throw e
-            logger.warn(e) { "Failed to find key frames" }
-            return null
-        }
+    /** [close] 之后, 所有下载都已经停止时调用 [block] */
+    fun invokeOnClosed(block: () -> Unit) {
+        scope.coroutineContext.job.invokeOnCompletion { block() }
     }
 
     /**
      * 依次把 [range] 的内容交给 [write], 还没有下载的部分会等待. 下载失败时抛出 [IOException].
      *
      * @param isBackground 播放不依赖的读取, 例如预载下一集. 优先级低于播放器的读取, 并且不提前下载之后的内容
+     * @param listener 不能抛出异常
      */
     suspend fun read(
         range: LongRange,
         isBackground: Boolean = false,
-        write: suspend (bytes: ByteArray, offset: Int, length: Int) -> Unit,
-    ) {
-        var position = range.first
-        readOriginal(range, isBackground, isPlayer = !isBackground) { bytes, offset, length ->
-            val start = position
-            position += length
-            val index = indexOffset
-            val tags = if (index == null || position <= index) emptyList() else {
-                getVideoTags(index).filter { it.offset < position && it.offset + Mp4VideoTag.SIZE > start }
-            }
-            if (tags.isEmpty()) {
-                write(bytes, offset, length)
-            } else {
-                val replaced = bytes.copyOfRange(offset, offset + length)
-                tags.forEach { it.replaceIn(replaced, start) }
-                write(replaced, 0, length)
-            }
-        }
-    }
-
-    /** 替换视频标记后, 播放器能否解码. 需要等待索引下载. 必须在 [open] 之后调用. */
-    suspend fun isVideoDecodable(): Boolean =
-        indexOffset?.let { index -> getVideoTags(index).all { it.hasParameterSets } } ?: true
-
-    /** 失败时不保存结果, 播放器重新请求时会再次查找 */
-    private suspend fun getVideoTags(indexOffset: Long): List<Mp4VideoTag> = videoTagsMutex.withLock {
-        videoTags ?: findVideoTags(indexOffset, fileSize, ::readBytes).also { tags ->
-            for (tag in tags) logger.info { "Replacing video tag with ${tag.replacement} at ${tag.offset}" }
-            videoTags = tags
-        }
-    }
-
-    private suspend fun readBytes(offset: Long, length: Int): ByteArray {
-        val result = ByteArray(length)
-        var filled = 0
-        readOriginal(offset..<offset + length) { bytes, start, count ->
-            bytes.copyInto(result, filled, start, start + count)
-            filled += count
-        }
-        return result
-    }
-
-    private suspend fun readOriginal(
-        range: LongRange,
-        isBackground: Boolean = false,
-        isPlayer: Boolean = false,
+        listener: ReadListener? = null,
         write: suspend (bytes: ByteArray, offset: Int, length: Int) -> Unit,
     ) {
         val reader = Reader(range.first, range.first, range.last - range.first < CHUNK_SIZE, isBackground)
-        val startedAt = TimeSource.Monotonic.markNow()
         withContext(stateDispatcher) {
             readers.add(reader)
             if (!reader.isShort && !isBackground) latestReader = reader
@@ -290,53 +163,35 @@ internal class ParallelRangeCache(
                 }
                 val offset = (position % CHUNK_SIZE).toInt()
                 val isReady = { progress: ChunkProgress? -> progress == null || progress.availableEnd(offset) > offset }
-                // 持续较久的是播放的内容, 播放器经常等待它之后的部分
-                val mayBePreview = isPlayer && startedAt.elapsedNow() < ReadWaits.WINDOW
-                val progress = if (mayBePreview && !isReady(chunk.progress.value)) {
-                    reportingSlowReads { chunk.progress.first(isReady) }
-                } else {
+                val progress = if (listener == null || isReady(chunk.progress.value)) {
                     chunk.progress.first(isReady)
+                } else {
+                    try {
+                        listener.onWaitBegin()
+                        chunk.progress.first(isReady)
+                    } finally {
+                        withContext(NonCancellable) { listener.onWaitEnd() }
+                    }
                 }
                 val end = progress?.availableEnd(offset) ?: throw IOException("Failed to download chunk $index")
                 val length = minOf(end - offset.toLong(), range.last - position + 1, WRITE_SIZE.toLong()).toInt()
                 write(chunk.data, offset, length)
-                withContext(stateDispatcher) {
-                    reader.position = position + length
-                    val pending = pendingMiddlePreview
-                    if (isPlayer && pending != null && pending.last in position..<reader.position) {
-                        pendingMiddlePreview = null
-                    }
-                }
+                withContext(stateDispatcher) { reader.position = position + length }
+                listener?.onRead(position..<position + length)
             }
         } finally {
             withContext(NonCancellable + stateDispatcher) { readers.remove(reader) }
         }
     }
 
-    /** [wait] 期间播放器等待过久时通知 [slowReadMonitor] */
-    private suspend fun <T> reportingSlowReads(wait: suspend () -> T): T {
-        val timeout = withContext(stateDispatcher) {
-            playerWaits.begin(createdAt.elapsedNow())
-            // 播放器放弃读取后, 要到写入时才能发现, 因此不能只在等待结束时检查
-            scope.launch {
-                delay(ReadWaits.SLOW_WAIT)
-                reportSlowRead()
-            }
+    suspend fun readBytes(offset: Long, length: Int): ByteArray {
+        val result = ByteArray(length)
+        var filled = 0
+        read(offset..<offset + length) { bytes, start, count ->
+            bytes.copyInto(result, filled, start, start + count)
+            filled += count
         }
-        try {
-            return wait()
-        } finally {
-            withContext(NonCancellable + stateDispatcher) {
-                timeout.cancel()
-                val now = createdAt.elapsedNow()
-                playerWaits.end(now)
-                if (playerWaits.isSlow(now)) reportSlowRead()
-            }
-        }
-    }
-
-    private fun reportSlowRead() {
-        slowReadMonitor.report(SlowRead(isOpeningPreviewPending = pendingMiddlePreview != null))
+        return result
     }
 
     override fun close() {
@@ -361,10 +216,9 @@ internal class ParallelRangeCache(
             if (recentShortReads.size > MAX_RECENT_SHORT_READS) recentShortReads.removeFirst()
         }
         val wanted = LinkedHashSet(urgent.keys)
-        // 播放器总是从文件开头开始读取
+        // 总是从文件开头开始读取
         if (latestReader == null) wanted.add(0)
-        wanted.addAll(indexChunks)
-        wanted.addAll(initialChunks.keys)
+        wanted.addAll(requiredChunks.keys)
         wanted.addAll(background)
         latestReader?.let { reader ->
             val current = chunkIndex(reader.position)
@@ -388,12 +242,12 @@ internal class ParallelRangeCache(
                 val next = chunk.progress.value?.nextPart(chunkLength(index))
                 if (chunk.isDownloading || next == null) continue
                 // 之前的部分不需要
-                if (reader == null && index !in background && index in initialChunks && next.first < chunk.progress.value!!.origin) continue
+                if (reader == null && index !in background && index in requiredChunks && next.first < chunk.progress.value!!.origin) continue
             }
             // 正在读取的分块必须开始下载
-            if (downloading >= MAX_DOWNLOADS && reader == null && index !in background) continue
+            if (downloading >= VideoConnections.MAX_DOWNLOADS && reader == null && index !in background) continue
             // 播放器读取的范围按 WRITE_SIZE 对齐, 可能比画面的开始位置更早
-            val start = reader?.let { (it.position % CHUNK_SIZE).toInt() } ?: initialChunks[index] ?: 0
+            val start = reader?.let { (it.position % CHUNK_SIZE).toInt() } ?: requiredChunks[index] ?: 0
             val origin = start - start % WRITE_SIZE
             startDownload(index, origin, isUrgent = reader != null)
             if (reader == null) downloading++
@@ -427,23 +281,8 @@ internal class ParallelRangeCache(
         return chunk
     }
 
-    /** 提前建立连接, 避免第一次使用时等待 */
-    private suspend fun connectForUrgentReads() {
-        try {
-            urgentConnection.client.prepareGet(uri) {
-                expectSuccess = false
-                videoHeaders(this@ParallelRangeCache.headers)
-                header(HttpHeaders.Range, "bytes=0-0")
-            }.execute { }
-        } catch (e: Exception) {
-            if (e is CancellationException) throw e
-            logger.warn(e) { "Failed to connect for urgent reads" }
-        }
-    }
-
     private suspend fun download(index: Int, chunk: Chunk) {
-        val candidates = if (chunk.isUrgent) listOf(urgentConnection) + connections else connections
-        useConnection(candidates.minBy { it.activeDownloads }) { connection ->
+        connections.use(chunk.isUrgent) { connection ->
             for (attempt in 1..MAX_ATTEMPTS) {
                 try {
                     return downloadRemaining(connection, index, chunk)
@@ -456,17 +295,8 @@ internal class ParallelRangeCache(
         }
     }
 
-    private inline fun useConnection(connection: Connection, block: (Connection) -> Unit) {
-        connection.activeDownloads++
-        try {
-            block(connection)
-        } finally {
-            connection.activeDownloads--
-        }
-    }
-
     /** 从上次中断的位置继续下载, 直到分块的结尾. 之前的部分已经跳过时, 由 [schedule] 决定是否下载 */
-    private suspend fun downloadRemaining(connection: Connection, index: Int, chunk: Chunk) {
+    private suspend fun downloadRemaining(connection: VideoConnections.Connection, index: Int, chunk: Chunk) {
         // 首个响应之前不知道文件大小
         val length = if (fileSize > 0) chunkLength(index) else CHUNK_SIZE
         val part = chunk.progress.value?.nextPart(length) ?: return
@@ -481,10 +311,9 @@ internal class ParallelRangeCache(
 
             val remaining = chunk.progress.value?.nextPart(length)?.takeIf { it.last == part.last }
             val backup = remaining?.let {
-                val other = (connections + urgentConnection).filter { it !== connection }.minBy { it.activeDownloads }
                 launch {
                     try {
-                        useConnection(other) { downloadPart(it.client, index, chunk, remaining) }
+                        connections.use(isUrgent = true, except = connection) { downloadPart(it.client, index, chunk, remaining) }
                         main.cancel()
                     } catch (e: Exception) {
                         if (e is CancellationException) throw e
@@ -514,6 +343,7 @@ internal class ParallelRangeCache(
                 val size = response.headers[HttpHeaders.ContentRange]?.substringAfterLast('/')?.toLongOrNull()
                     ?.takeIf { response.status == HttpStatusCode.PartialContent }
                 fileSize = size ?: 0
+                contentType = response.headers[HttpHeaders.ContentType]
                 openedSize.complete(size)
                 if (size == null) return@execute
             }
@@ -537,10 +367,6 @@ internal class ParallelRangeCache(
 
         /** 每次写入的最大长度, 也是播放器读取时对齐的长度 */
         private const val WRITE_SIZE = 64 * 1024
-        private const val HEADER_SIZE = 4096
-
-        /** 浏览器对每个服务器最多使用 6 个连接 */
-        private const val MAX_DOWNLOADS = 4
         private const val MAX_ATTEMPTS = 3
         private const val MAX_RECENT_SHORT_READS = 2
 
@@ -555,7 +381,6 @@ internal class ParallelRangeCache(
 
         /** 96 MB, 包含已经播放过的部分 */
         private const val MAX_CHUNKS = 192
-        private const val MAX_INDEX_SIZE = 8 * 1024 * 1024
     }
 }
 

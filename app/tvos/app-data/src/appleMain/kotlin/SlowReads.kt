@@ -33,7 +33,7 @@ class SlowReadMonitor {
     }
 }
 
-/** @param isOpeningPreviewPending 播放器是否还没有读完打开视频时需要的预览画面, 见 [ParallelRangeCache] */
+/** @param isOpeningPreviewPending 播放器是否还没有读完打开视频时需要的预览画面, 见 [Mp4RangeCache] */
 class SlowRead(val isOpeningPreviewPending: Boolean)
 
 /** 统计最近 [WINDOW] 内有读取在等待的总时间. 同时等待的多个读取只计算一次. 时间由调用方提供. */
