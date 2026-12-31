@@ -16,6 +16,8 @@ import io.ktor.client.request.prepareGet
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.Url
+import io.ktor.http.isSuccess
 import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -25,6 +27,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -70,6 +73,9 @@ internal class ParallelRangeCache(
 
         /** 已经下载的部分. 失败时为 `null` */
         val progress = MutableStateFlow<ChunkProgress?>(ChunkProgress(origin))
+
+        /** 下载失败的原因. 在 [progress] 为 `null` 之前设置 */
+        var failure: Throwable? = null
         var job: Job? = null
 
         /** 开始下载时正在读取. 不计入 [VideoConnections.MAX_DOWNLOADS] */
@@ -111,7 +117,11 @@ internal class ParallelRangeCache(
     var contentType: String? = null
         private set
 
-    /** 开始下载, 返回文件大小. 服务器不支持 Range 时返回 `null`. 下载失败时抛出异常. */
+    /** 首个响应的地址, 即重定向后的地址. 在 [open] 之后有效 */
+    var resolvedUrl: Url? = null
+        private set
+
+    /** 开始下载, 返回文件大小. 服务器不支持 Range 时返回 `null`. 下载失败, 包括服务器返回错误时, 抛出异常. */
     suspend fun open(): Long? {
         withContext(stateDispatcher) { startDownload(0, origin = 0, isUrgent = false) }
         return openedSize.await()
@@ -134,7 +144,7 @@ internal class ParallelRangeCache(
     }
 
     /**
-     * 依次把 [range] 的内容交给 [write], 还没有下载的部分会等待. 下载失败时抛出 [IOException].
+     * 依次把 [range] 的内容交给 [write], 还没有下载的部分会等待. 下载失败时抛出 [ChunkDownloadException].
      *
      * @param isBackground 播放不依赖的读取, 例如预载下一集. 优先级低于播放器的读取, 并且不提前下载之后的内容
      * @param listener 不能抛出异常
@@ -173,7 +183,7 @@ internal class ParallelRangeCache(
                         withContext(NonCancellable) { listener.onWaitEnd() }
                     }
                 }
-                val end = progress?.availableEnd(offset) ?: throw IOException("Failed to download chunk $index")
+                val end = progress?.availableEnd(offset) ?: throw ChunkDownloadException(index, chunk.failure)
                 val length = minOf(end - offset.toLong(), range.last - position + 1, WRITE_SIZE.toLong()).toInt()
                 write(chunk.data, offset, length)
                 withContext(stateDispatcher) { reader.position = position + length }
@@ -197,6 +207,9 @@ internal class ParallelRangeCache(
     override fun close() {
         scope.cancel()
     }
+
+    /** [close], 并等待所有下载停止 */
+    suspend fun closeAndJoin() = scope.coroutineContext.job.cancelAndJoin()
 
     private fun chunkIndex(position: Long): Int = (position / CHUNK_SIZE).toInt()
 
@@ -270,6 +283,7 @@ internal class ParallelRangeCache(
                 logger.warn(e) { "Failed to download chunk $index" }
                 // 再次读取时重新下载
                 if (chunks[index] === chunk) chunks.remove(index)
+                chunk.failure = e
                 chunk.progress.value = null
                 openedSize.completeExceptionally(e)
                 return@launch
@@ -340,14 +354,17 @@ internal class ParallelRangeCache(
             header(HttpHeaders.Range, "bytes=${start + part.first}-${start + part.last}")
         }.execute { response ->
             if (!openedSize.isCompleted) {
+                // 错误可能是暂时的, 不代表不支持 Range
+                if (!response.status.isSuccess()) throw UnexpectedStatusException(response.status)
                 val size = response.headers[HttpHeaders.ContentRange]?.substringAfterLast('/')?.toLongOrNull()
                     ?.takeIf { response.status == HttpStatusCode.PartialContent }
                 fileSize = size ?: 0
                 contentType = response.headers[HttpHeaders.ContentType]
+                resolvedUrl = response.call.request.url
                 openedSize.complete(size)
                 if (size == null) return@execute
             }
-            if (response.status != HttpStatusCode.PartialContent) throw IOException("Remote returned ${response.status}")
+            if (response.status != HttpStatusCode.PartialContent) throw UnexpectedStatusException(response.status)
             val end = minOf(part.last + 1, chunkLength(index))
             val channel = response.bodyAsChannel()
             var position = part.first
@@ -383,6 +400,11 @@ internal class ParallelRangeCache(
         private const val MAX_CHUNKS = 192
     }
 }
+
+/** 多次尝试后仍然不能下载分块 */
+internal class ChunkDownloadException(index: Int, cause: Throwable?) : IOException("Failed to download chunk $index", cause)
+
+internal class UnexpectedStatusException(status: HttpStatusCode) : IOException("Remote returned $status")
 
 /**
  * 一个分块已经下载的部分. 先从 [origin] 下载到末尾, 之后才从开头下载到 [origin].

@@ -147,7 +147,7 @@ xcrun simctl spawn booted log stream --predicate 'subsystem == "org.openani.anim
 
 ## 进度条预览
 
-数据源的服务器通常限制每个连接的速度，因此 MP4 和 HLS 都通过本机服务提供给播放器，并由 `ParallelRangeCache` 用多个连接（`VideoConnections`）下载，以加快首次加载和跳转。播放器正在读取的部分优先使用单独的连接。不支持 Range 的服务器只使用一个连接。
+数据源的服务器通常限制每个连接的速度，因此 MP4 和 HLS 都通过本机服务提供给播放器，并由 `ParallelRangeCache` 用多个连接（`VideoConnections`）下载，以加快首次加载和跳转。播放器正在读取的部分优先使用单独的连接。服务器不支持 Range，或拒绝同时使用多个连接时，只使用一个连接。
 
 - MP4：`CachedVideoPlaybackPreparer` 使用 `Mp4RangeCache`，先下载播放所需的索引，再下载播放位置之后的内容，并在内存中保留最多 96 MB。预载下一集的优先级较低。
 - HLS：上游的 `PlatformHlsPlaybackPreparer` 转发和提前下载分片，`withParallelDownloads` 把其中每个分片的下载换成多个连接，由 `build.gradle.kts` 中的 `patchUpstreamFile` 加入上游的代码。不经过本机服务的播放列表，例如直播，由播放器直接下载。

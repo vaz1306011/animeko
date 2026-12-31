@@ -42,24 +42,44 @@ class ParallelSegmentDownloadsTest {
     private class Server(val port: Int, private val requests: List<String?>, private val lock: SynchronizedObject) {
         val uri get() = "http://127.0.0.1:$port/segment.ts"
 
+        /** 重定向到 [uri] */
+        val redirectUri get() = "http://127.0.0.1:$port/play?url=index.m3u8"
+        var sentBytes = 0L
+
         /** 各个请求的 `Range` */
         val ranges: List<String?> get() = synchronized(lock) { requests.toList() }
     }
 
-    /** @param failures 使前几个请求在写完响应头之后断开 */
+    /**
+     * @param failures 使前几个请求在写完响应头之后断开
+     * @param refuses 是否对这个 `Range` 返回 503. 第一个参数为之前的请求数
+     * @param isSlow 限制每个连接的速度, 约 400 KB/s
+     */
     private fun test(
         supportsRange: Boolean = true,
         failures: Int = 0,
+        refuses: (count: Int, range: String?) -> Boolean = { _, _ -> false },
+        isSlow: Boolean = false,
         block: suspend (Server, ScopedHttpClient) -> Unit,
     ) = runBlocking {
         val lock = SynchronizedObject()
         val requests = mutableListOf<String?>()
         var remainingFailures = failures
         val server = PlatformHlsProxyServerFactory.create()
+        val state = Server(server.port, requests, lock)
         val scope = CoroutineScope(Job())
         try {
             server.start { request, sink ->
                 val header = request.headers["range"]
+                if (request.path.startsWith("/play")) {
+                    sink.write("HTTP/1.1 302 Found\r\nLocation: ${state.uri}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".encodeToByteArray())
+                    return@start
+                }
+                if (refuses(synchronized(lock) { requests.size }, header)) {
+                    synchronized(lock) { requests.add(header) }
+                    sink.write("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".encodeToByteArray())
+                    return@start
+                }
                 val fails = synchronized(lock) {
                     requests.add(header)
                     header != "bytes=0-524287" && remainingFailures-- > 0
@@ -72,7 +92,14 @@ class ParallelSegmentDownloadsTest {
                     "HTTP/1.1 $status\r\nContent-Type: video/iso.segment\r\nContent-Length: ${content.size}\r\nConnection: close\r\n\r\n"
                         .encodeToByteArray(),
                 )
-                if (!fails) sink.write(content)
+                if (fails) return@start
+                if (!isSlow) return@start sink.write(content)
+                for (start in content.indices step SLOW_WRITE_SIZE) {
+                    val length = minOf(SLOW_WRITE_SIZE, content.size - start)
+                    sink.write(content, start, length)
+                    synchronized(lock) { state.sentBytes += length }
+                    delay(20)
+                }
             }
             val provider = DefaultHttpClientProvider(
                 object : ProxyProvider {
@@ -81,7 +108,7 @@ class ParallelSegmentDownloadsTest {
                 scope,
             )
             withTimeout(30.seconds) {
-                block(Server(server.port, requests, lock), provider.getForVideo().withParallelDownloads(provider))
+                block(state, provider.getForVideo().withParallelDownloads(provider))
             }
         } finally {
             scope.cancel()
@@ -116,6 +143,49 @@ class ParallelSegmentDownloadsTest {
     }
 
     @Test
+    fun `tries multiple requests again after an error`() = test(refuses = { count, _ -> count == 0 }) { server, client ->
+        client.use {
+            repeat(2) { assertContentEquals(file, get(server.uri).bodyAsBytes()) }
+        }
+        // 第一次使用原来的请求, 第二次使用多个连接
+        assertEquals(1, server.ranges.count { it == null })
+        assertTrue(server.ranges.size >= 9)
+    }
+
+    @Test
+    fun `uses one connection when the server refuses more`() = test(
+        refuses = { _, range -> range != null && range != "bytes=0-524287" && !range.endsWith("-") },
+    ) { server, client ->
+        client.use {
+            assertContentEquals(file, get(server.uri).bodyAsBytes())
+            assertEquals(1, server.ranges.count { it == "bytes=524288-" })
+            assertContentEquals(file, get(server.uri).bodyAsBytes())
+        }
+        assertEquals(null, server.ranges.last())
+    }
+
+    @Test
+    fun `provides the redirected address`() = test { server, client ->
+        client.use {
+            val response = get(server.redirectUri)
+            assertContentEquals(file, response.bodyAsBytes())
+            assertEquals(server.uri, response.call.request.url.toString())
+        }
+        assertTrue(server.ranges.all { it != null })
+    }
+
+    @Test
+    fun `stops downloading when reading stops`() = test(isSlow = true) { server, client ->
+        client.use {
+            prepareGet(server.uri).execute { it.bodyAsChannel().readByte() }
+            delay(500)
+            val sent = server.sentBytes
+            delay(500)
+            assertEquals(sent, server.sentBytes)
+        }
+    }
+
+    @Test
     fun `does not change requests with range`() = test { server, client ->
         client.use {
             val bytes = get(server.uri) { header(HttpHeaders.Range, "bytes=100-199") }.bodyAsBytes()
@@ -131,5 +201,9 @@ class ParallelSegmentDownloadsTest {
             delay(200)
             assertContentEquals(file, get(server.uri).bodyAsBytes())
         }
+    }
+
+    private companion object {
+        private const val SLOW_WRITE_SIZE = 8 * 1024
     }
 }

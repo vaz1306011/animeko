@@ -9,40 +9,50 @@
 
 package me.him188.ani.app.domain.media.hls
 
-import io.ktor.client.HttpClient
 import io.ktor.client.call.HttpClientCall
+import io.ktor.client.HttpClient
+import io.ktor.client.plugins.expectSuccess
 import io.ktor.client.plugins.HttpSend
 import io.ktor.client.plugins.plugin
+import io.ktor.client.request.header
 import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.HttpResponseData
+import io.ktor.client.request.prepareGet
+import io.ktor.client.statement.bodyAsChannel
+import io.ktor.http.headers
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpProtocolVersion
 import io.ktor.http.HttpStatusCode
-import io.ktor.http.headers
+import io.ktor.http.takeFrom
 import io.ktor.util.date.GMTDate
 import io.ktor.utils.io.InternalAPI
+import io.ktor.utils.io.readAvailable
 import io.ktor.utils.io.writeFully
 import io.ktor.utils.io.writer
-import kotlinx.atomicfu.atomic
-import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
+import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.io.IOException
 import me.him188.ani.app.domain.foundation.HttpClientProvider
+import me.him188.ani.app.domain.foundation.videoHeaders
 import me.him188.ani.utils.ktor.ScopedHttpClient
 import me.him188.ani.utils.ktor.UnsafeScopedHttpClientApi
 import me.him188.ani.utils.logging.info
 import me.him188.ani.utils.logging.logger
 import me.him188.ani.utils.logging.warn
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * 使 [PlatformHlsPlaybackPreparer] 下载 HLS 的分片时, 与 MP4 一样由 [ParallelRangeCache] 使用多个连接.
  *
  * 它在播放期间借用一个 client, 这里替换其中下载完整文件的请求, 因此提供给播放器和提前下载的分片都会加快.
- * 播放列表和指定了 `Range` 的请求不变. 服务器不支持 Range 或下载失败时, 使用原来的请求.
+ * 播放列表和指定了 `Range` 的请求不变. 服务器不支持 Range 或不能开始下载时, 使用原来的请求.
+ * 开始之后失败时, 例如服务器限制连接数, 用一个连接下载剩余的部分.
  *
  * 在 `build.gradle.kts` 中用 `patchUpstreamFile` 加入上游的代码.
  */
@@ -74,19 +84,22 @@ private class ParallelScopedHttpClient(
     }
 }
 
+private typealias SegmentWriter = suspend (bytes: ByteArray, offset: Int, length: Int) -> Unit
+
 private class ParallelDownloader(private val httpClientProvider: HttpClientProvider) : AutoCloseable {
     /** 选源时会准备多个资源, 其中大部分不会播放, 因此第一次下载分片时才创建 */
     private var connections: VideoConnections? = null
     private var isClosed = false
     private val lock = SynchronizedObject()
 
-    /** 服务器不支持 Range 时, 不再尝试 */
-    private val isSupported = atomic(true)
+    /** 不支持 Range 或拒绝同时使用多个连接的服务器, 对它们只使用原来的请求. 用 [lock] 保护 */
+    private val unsupportedHosts = mutableSetOf<String>()
 
     /** 返回 `null` 表示应当使用原来的请求 */
     suspend fun download(client: HttpClient, request: HttpRequestBuilder): HttpClientCall? {
         val uri = request.url.buildString()
-        if (!isSupported.value || request.method != HttpMethod.Get || uri.hasM3u8Path() ||
+        val host = request.url.host
+        if (synchronized(lock) { host in unsupportedHosts } || request.method != HttpMethod.Get || uri.hasM3u8Path() ||
             HttpHeaders.Range in request.headers
         ) return null
 
@@ -106,11 +119,12 @@ private class ParallelDownloader(private val httpClientProvider: HttpClientProvi
         }
         if (size == null) {
             cache.close()
-            logger.info { "Multiple connections are not supported" }
-            isSupported.value = false
+            markUnsupported(host)
             return null
         }
-        return createCall(client, request, cache, size)
+        return createCall(client, request, cache, size) { position, write ->
+            downloadRemaining(connections, uri, headers, position, size, write)
+        }
     }
 
     @OptIn(InternalAPI::class)
@@ -119,12 +133,24 @@ private class ParallelDownloader(private val httpClientProvider: HttpClientProvi
         request: HttpRequestBuilder,
         cache: ParallelRangeCache,
         size: Long,
+        downloadRemaining: suspend (position: Long, write: SegmentWriter) -> Unit,
     ): HttpClientCall {
         val context = Dispatchers.Default + Job(request.executionContext)
         val writer = CoroutineScope(context).writer {
-            cache.read(0..<size) { bytes, offset, length ->
+            var position = 0L
+            val write: SegmentWriter = { bytes, offset, length ->
                 channel.writeFully(bytes, offset, offset + length)
                 channel.flush()
+                position += length
+            }
+            try {
+                cache.read(0..<size, write = write)
+            } catch (e: ChunkDownloadException) {
+                logger.warn(e) { "Failed to download with multiple connections, using one connection" }
+                if (e.cause is UnexpectedStatusException) markUnsupported(request.url.host)
+                // 服务器可能限制同时使用的连接数
+                cache.closeAndJoin()
+                downloadRemaining(position, write)
             }
         }
         writer.job.invokeOnCompletion { cache.close() }
@@ -140,7 +166,53 @@ private class ParallelDownloader(private val httpClientProvider: HttpClientProvi
             writer.channel,
             context,
         )
-        return HttpClientCall(client, request.build(), response)
+        // 调用方用响应的地址解析播放列表中的相对地址, 因此需要重定向后的地址
+        val requestData = HttpRequestBuilder().takeFromWithExecutionContext(request)
+            .apply { cache.resolvedUrl?.let { url.takeFrom(it) } }
+            .build()
+        return HttpClientCall(client, requestData, response)
+    }
+
+    /** 用一个连接下载从 [start] 到结尾的内容 */
+    private suspend fun downloadRemaining(
+        connections: VideoConnections,
+        uri: String,
+        headers: Map<String, String>,
+        start: Long,
+        size: Long,
+        write: SegmentWriter,
+    ) {
+        var position = start
+        connections.use(isUrgent = true) { connection ->
+            for (attempt in 1..MAX_ATTEMPTS) {
+                try {
+                    connection.client.prepareGet(uri) {
+                        expectSuccess = false
+                        videoHeaders(headers)
+                        header(HttpHeaders.Range, "bytes=$position-")
+                    }.execute { response ->
+                        if (response.status != HttpStatusCode.PartialContent) throw UnexpectedStatusException(response.status)
+                        val channel = response.bodyAsChannel()
+                        val buffer = ByteArray(BUFFER_SIZE)
+                        while (position < size) {
+                            val read = channel.readAvailable(buffer, 0, minOf(size - position, BUFFER_SIZE.toLong()).toInt())
+                            if (read < 0) throw IOException("Unexpected end of segment")
+                            write(buffer, 0, read)
+                            position += read
+                        }
+                    }
+                    return
+                } catch (e: IOException) {
+                    if (attempt == MAX_ATTEMPTS) throw e
+                    delay(attempt.seconds)
+                }
+            }
+        }
+    }
+
+    private fun markUnsupported(host: String) {
+        logger.info { "Multiple connections are not supported by $host" }
+        synchronized(lock) { unsupportedHosts.add(host) }
     }
 
     private fun getConnections(): VideoConnections? = synchronized(lock) {
@@ -155,6 +227,8 @@ private class ParallelDownloader(private val httpClientProvider: HttpClientProvi
 
     private companion object {
         private val logger = logger<ParallelDownloader>()
+        private const val MAX_ATTEMPTS = 3
+        private const val BUFFER_SIZE = 64 * 1024
     }
 }
 
