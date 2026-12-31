@@ -147,7 +147,10 @@ xcrun simctl spawn booted log stream --predicate 'subsystem == "org.openani.anim
 
 ## 进度条预览
 
-播放 MP4 时，`CachedVideoPlaybackPreparer` 通过本机服务提供视频，由 `ParallelRangeCache` 用多个连接下载：先下载播放所需的索引，再下载播放位置之后的内容，并在内存中保留最多 96 MB。播放器正在读取的部分优先使用单独的连接，预载下一集的优先级较低。数据源的服务器通常限制每个连接的速度，因此这样可以加快首次加载和跳转。HLS、其他格式和不支持 Range 的服务器由播放器直接播放。
+数据源的服务器通常限制每个连接的速度，因此 MP4 和 HLS 都通过本机服务提供给播放器，并由 `ParallelRangeCache` 用多个连接（`VideoConnections`）下载，以加快首次加载和跳转。播放器正在读取的部分优先使用单独的连接。不支持 Range 的服务器只使用一个连接。
+
+- MP4：`CachedVideoPlaybackPreparer` 使用 `Mp4RangeCache`，先下载播放所需的索引，再下载播放位置之后的内容，并在内存中保留最多 96 MB。预载下一集的优先级较低。
+- HLS：上游的 `PlatformHlsPlaybackPreparer` 转发和提前下载分片，`withParallelDownloads` 把其中每个分片的下载换成多个连接，由 `build.gradle.kts` 中的 `patchUpstreamFile` 加入上游的代码。不经过本机服务的播放列表，例如直播，由播放器直接下载。
 
 系统会在 App 挂起一段时间后回收本机服务的监听 socket，因此回到前台时，`ForegroundRestoringHlsProxyServer` 会检查能否连接，不能时在原来的端口上重新监听，使播放器从暂停的位置继续播放。
 
@@ -159,7 +162,7 @@ AVFoundation 不支持视频的编码时不会报错，只播放声音。`Episod
 
 拖动进度条时，由系统播放界面在上方显示目标位置的画面。系统只为 MP4 和带有 I-frame 播放列表的 HLS 显示预览，因此 `IFrameHlsPlaybackPreparer` 会为点播 HLS 生成 I-frame 播放列表，并通过本机服务提供给播放器。它把每个分片的第一个关键帧作为预览，精度为分片的长度，通常是几秒。直播没有预览。
 
-系统读取一个预览画面超过 2 秒时，会在这次播放中关闭预览，并且不通知 App。打开视频时读取的是视频中间的一个画面，因此 `CachedVideoPlaybackPreparer` 会在播放器打开视频前先下载它，最多等待 1.5 秒。播放 MP4 时，`SlowReadMonitor` 会在播放器等待过久时通知界面，`EpisodePlayerModel` 等到继续播放并收起控制栏后，把系统播放界面重新连接到播放器，使预览再次显示，期间画面会停顿片刻，声音和弹幕继续。HLS 的分片由播放器直接下载，因此没有这个处理。
+系统读取一个预览画面超过 2 秒时，会在这次播放中关闭预览，并且不通知 App。打开视频时读取的是视频中间的一个画面，因此 `CachedVideoPlaybackPreparer` 会在播放器打开视频前先下载它，最多等待 1.5 秒。播放 MP4 时，`SlowReadMonitor` 会在播放器等待过久时通知界面，`EpisodePlayerModel` 等到继续播放并收起控制栏后，把系统播放界面重新连接到播放器，使预览再次显示，期间画面会停顿片刻，声音和弹幕继续。播放 HLS 时没有这个处理。
 
 ## 从后台返回
 
@@ -169,7 +172,7 @@ AVFoundation 不支持视频的编码时不会报错，只播放声音。`Episod
 
 播放到片头或片尾时，画面上会显示跳过按钮并自动获得焦点，按下后跳到结尾；5 秒内没有按下，或按返回键，则隐藏按钮。之后在片头或片尾内显示控制栏时，控制栏的图标上方也有跳过按钮，向上移动焦点即可选中，随控制栏一起隐藏。可以在设置页关闭，与其他平台的「自动跳过 OP 和 ED」是同一个设置。
 
-播放 HLS 时，会在片头或片尾开始前 30 秒内，等到之前的内容都缓冲好后，提前下载跳过后的 30 秒，由上游的 `MediaPrefetchController` 完成。播放 MP4 时，`ParallelRangeCache` 总是提前下载之后的内容，因此不需要处理。
+播放 HLS 时，会在片头或片尾开始前 30 秒内，等到之前的内容都缓冲好后，提前下载跳过后的 30 秒，由上游的 `MediaPrefetchController` 完成。播放 MP4 时，`Mp4RangeCache` 总是提前下载之后的内容，因此不需要处理。
 
 位置来自 Animeko 服务器的规则，由 `TvOpEdSkipper` 判断；没有规则的剧集不显示按钮。规则来自用户跳过的位置，起点不到 1 秒的通常是刚开始播放时的误操作，会被忽略。
 

@@ -169,10 +169,6 @@ class IFrameHlsPlaybackPreparer(
     }
 }
 
-/** 地址的路径中是否有 `.m3u8`. 只在域名或参数中有时, 不能确定是播放列表. */
-internal fun String.hasM3u8Path(): Boolean = substringAfter("://").substringBefore('#').substringBefore('?')
-    .substringAfter('/', missingDelimiterValue = "").contains(".m3u8", ignoreCase = true)
-
 private const val I_FRAMES_PATH = "/iframes.m3u8"
 
 /** 主播放列表必须提供码率. 只有一个视频流时不影响选择. */
