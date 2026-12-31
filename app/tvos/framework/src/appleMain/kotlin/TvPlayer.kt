@@ -9,16 +9,25 @@
 
 package me.him188.ani.tvos
 
+import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.openani.mediamp.MediaStatus
 import org.openani.mediamp.MediampPlayer
 import org.openani.mediamp.avkit.AVKitMediampPlayer
 import org.openani.mediamp.errorOrNull
 import platform.AVFoundation.AVPlayer
+import platform.AVFoundation.currentTime
+import platform.AVFoundation.rate
+import platform.CoreMedia.CMTimeGetSeconds
+import kotlin.time.Duration.Companion.milliseconds
 
 enum class TvPlaybackStatus {
     IDLE, OPENING, BUFFERING, PLAYING, PAUSED, ENDED, ERROR, RELEASED
@@ -59,6 +68,30 @@ class TvPlayer(
                 }
                 onStatus(status, state.errorOrNull?.message)
             }
+        }
+        scope.launch {
+            player.state.map { it.mediaStatus == MediaStatus.Ended }.distinctUntilChanged().collectLatest { isEnded ->
+                if (isEnded) resumeWhenPlayedExternally()
+            }
+        }
+    }
+
+    /**
+     * 系统播放界面和 iPhone 的遥控器直接操作 [avPlayer]. 播放结束后, mediamp 忽略 [avPlayer] 的变化,
+     * 因此从结尾跳转回去继续播放时, 需要让 mediamp 也恢复播放. 否则弹幕会静止, 播放进度也不更新.
+     */
+    @OptIn(ExperimentalForeignApi::class)
+    private suspend fun resumeWhenPlayedExternally() {
+        while (true) {
+            delay(200.milliseconds)
+            if (avPlayer.rate == 0f) continue
+            val position = CMTimeGetSeconds(avPlayer.currentTime())
+            val duration = player.mediaProperties.value?.durationMillis ?: continue
+            // 刚结束时可能还没有停止
+            if (position.isNaN() || position * 1000 >= duration - 1000) continue
+            player.seekTo((position * 1000).toLong())
+            player.play()
+            return
         }
     }
 
