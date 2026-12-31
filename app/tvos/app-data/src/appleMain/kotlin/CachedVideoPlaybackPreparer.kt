@@ -23,7 +23,7 @@ import org.openani.mediamp.source.UriMediaData
 import kotlin.time.Duration.Companion.seconds
 
 /**
- * 通过本机服务播放 MP4, 由 [ParallelRangeCache] 同时用多个连接下载并缓存, 以加快首次加载和跳转.
+ * 通过本机服务播放 MP4, 由 [Mp4RangeCache] 同时用多个连接下载并缓存, 以加快首次加载和跳转.
  *
  * 数据源的服务器通常限制每个连接的速度, 只比视频的码率略高, 而播放器只用一个连接下载.
  *
@@ -53,7 +53,7 @@ class CachedVideoPlaybackPreparer(
         prepared: HlsPlaybackPreparerResult,
         startPositionMillis: Long,
     ): HlsPlaybackPreparerResult {
-        val cache = ParallelRangeCache(httpClientProvider, prepared.data.uri, prepared.data.headers, slowReadMonitor)
+        val cache = Mp4RangeCache(httpClientProvider, prepared.data.uri, prepared.data.headers, slowReadMonitor)
         var server: HlsProxyServer? = null
         val size: Long?
         try {
@@ -100,7 +100,7 @@ class CachedVideoPlaybackPreparer(
     }
 
     private suspend fun serve(
-        cache: ParallelRangeCache,
+        cache: Mp4RangeCache,
         size: Long,
         request: HlsProxyRequest,
         sink: HlsProxyResponseSink,

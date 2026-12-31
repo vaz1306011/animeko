@@ -33,6 +33,15 @@ patchUpstreamFile(
     replacement = "HlsProxyServerFactory get() = ForegroundRestoringHlsProxyServerFactory\n",
 )
 
+// 用多个连接下载 HLS 的分片
+patchUpstreamFile(
+    sourceSet = "commonMain",
+    path = "app/shared/app-data/src/commonMain/kotlin/domain/media/hls/PlatformHlsPlaybackPreparer.kt",
+    original = "maxRequestsPerHost = SESSION_MAX_REQUESTS_PER_HOST),\n",
+    replacement = "maxRequestsPerHost = SESSION_MAX_REQUESTS_PER_HOST)\n" +
+            "                .withParallelDownloads(httpClientProvider),\n",
+)
+
 val generateBuildConfig = tasks.register<GenerateBuildConfig>("generateBuildConfig") {
     versionName = upstreamProperty("version.name").orElse("0.0.0")
     fields.put("dandanplayAppId", upstreamProperty("ani.dandanplay.app.id").orElse(""))
