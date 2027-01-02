@@ -538,7 +538,11 @@ struct EpisodePlayerView: View {
         .onChange(of: model.state?.episodeId) { if picker == .danmaku { picker = nil } }
         // 显示浮动的跳过按钮时, 返回键只隐藏按钮而不退出播放
         .onExitCommand(perform: model.isSkipPromptVisible ? { model.dismissSkip() } : nil)
-        .onAppear { model.start(application: application, route: route) }
+        .onAppear {
+            // 播放时看不到条目列表
+            RemoteImageLoader.shared.releaseImages()
+            model.start(application: application, route: route)
+        }
         .onDisappear { model.close() }
     }
 

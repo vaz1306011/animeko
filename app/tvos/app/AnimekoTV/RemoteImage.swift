@@ -90,6 +90,10 @@ final class RemoteImageLoader {
 
     private init() {}
 
+    /// 释放清晰的图片, 为播放视频留出内存. 正在显示的图片不受影响.
+    /// 其他图片再次显示时, 先显示缩小后的图片, 再从磁盘缓存读取
+    func releaseImages() { images.removeAllObjects() }
+
     /// 可能比需要的小
     func cachedImage(_ url: String) -> UIImage? {
         images.object(forKey: url as NSString)?.image ?? previews.object(forKey: url as NSString)
