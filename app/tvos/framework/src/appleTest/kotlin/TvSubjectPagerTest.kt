@@ -44,6 +44,9 @@ class TvSubjectPagerTest {
 
     /** 保存一页之后, 加载结束之前的时间 */
     private var finishDelay = 0.milliseconds
+
+    /** 创建分页器的次数 */
+    private var pagerCount = 0
     private val sources = InvalidatingPagingSourceFactory { Source(database) }
     private val updates = mutableListOf<TvSubjectPage>()
 
@@ -65,6 +68,8 @@ class TvSubjectPagerTest {
         }
     }
 
+    private val loader = CollectionPageLoader<Int>({ it }) { offset, limit -> server.drop(offset).take(limit) }
+
     private inner class Mediator : RemoteMediator<Int, TvSubject>() {
         override suspend fun initialize() =
             if (database.isEmpty()) InitializeAction.LAUNCH_INITIAL_REFRESH else InitializeAction.SKIP_INITIAL_REFRESH
@@ -76,7 +81,7 @@ class TvSubjectPagerTest {
             val offset = if (loadType == LoadType.REFRESH) 0 else state.pages.sumOf { it.data.size }
             if (loadType == LoadType.REFRESH) save(emptyList())
             delay(5.milliseconds)
-            val page = server.drop(offset).take(state.config.pageSize)
+            val page = loader.load(offset)
             save((database + page).distinct())
             delay(finishDelay)
             return MediatorResult.Success(endOfPaginationReached = page.size < state.config.pageSize)
@@ -96,7 +101,10 @@ class TvSubjectPagerTest {
             runBlocking {
                 withContext(Dispatchers.Main) {
                     val window = SubjectPagingWindow()
-                    val pages = window.pages { Pager(it, 0, Mediator(), sources).flow }
+                    val pages = window.pages {
+                        pagerCount++
+                        Pager(it, 0, Mediator(), sources).flow
+                    }
                     val pager = TvSubjectPager(scope, "test", pages, window) { updates.add(it) }
                     withTimeout(30.seconds) { block(pager) }
                     pager.close()
@@ -212,5 +220,24 @@ class TvSubjectPagerTest {
         awaitIdle()
         assertTrue(5 !in ids)
         assertTrue(200 in ids)
+    }
+
+    /** 条目的更新时间相同时, 服务器翻页的顺序不固定, 会重复返回之前的条目 */
+    @Test
+    fun `stops loading when the server repeats a whole page`() = runPagerTest {
+        server = (1..90) + (61..90)
+        awaitIdle()
+        delay(3.seconds)
+        val count = pagerCount
+        delay(1.seconds)
+        assertEquals(count, pagerCount)
+        assertEquals((1..90).toList(), ids)
+    }
+
+    @Test
+    fun `loads the items after a repeated page`() = runPagerTest { pager ->
+        server = (1..90) + (61..90) + (91..100)
+        pager.scrollTo(100)
+        assertEquals((1..100).toList(), ids)
     }
 }

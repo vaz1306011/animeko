@@ -74,4 +74,17 @@ class CollectionPageLoaderTest {
         } while (page.size >= 30)
         assertEquals((1..359).toSet(), database)
     }
+
+    @Test
+    fun `continues after a page without new items`() = runTest {
+        server = (1..90) + (61..90) + (31..60) + (91..100)
+        val database = loader.load(0).toMutableSet()
+        var count = 0
+        do {
+            val page = loader.load(database.size)
+            database += page
+            check(++count < 50) { "never ends" }
+        } while (page.size >= 30)
+        assertEquals((1..100).toSet(), database)
+    }
 }
