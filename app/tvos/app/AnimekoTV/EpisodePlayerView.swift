@@ -30,7 +30,13 @@ final class EpisodePlayerModel {
     /// 播放进度所在的片头或片尾. 在此期间显示控制栏时, 也显示跳过按钮
     private(set) var skipSegment: TvSkipSegment?
     /// 是否用画面上的浮动按钮提示跳过
-    private(set) var isSkipPrompted = false { didSet { restartSkipTimeout() } }
+    private(set) var isSkipPrompted = false {
+        didSet {
+            // 浮动按钮获得焦点时, 左右键不会快进和快退
+            if isSkipPrompted != oldValue { logPlayback("[seek] skip prompt \(isSkipPrompted)") }
+            restartSkipTimeout()
+        }
+    }
     var isTransportBarVisible = false {
         // 缓冲时系统可能重复通知相同的值
         didSet {
@@ -252,6 +258,8 @@ final class EpisodePlayerModel {
     }
 
     func restart() { playback?.restart() }
+
+    func logPlayback(_ message: String) { player?.log(message: message) }
 
     func selectSpeed(_ speed: Float) { playback?.selectSpeed(speed: speed) }
 
@@ -478,6 +486,7 @@ struct EpisodePlayerView: View {
                     onReadyForDisplayChange: { model.updateReadyForDisplay($0, from: $1) },
                     onPictureHeldChange: { model.isPictureHeld = $0 },
                     previewRestoreCount: model.previewRestoreCount,
+                    log: model.logPlayback,
                     danmakuView: model.danmakuView,
                     danmakuSettings: model.danmakuSettings,
                     danmakuCount: { model.danmakuCount },
@@ -611,6 +620,7 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
     let onReadyForDisplayChange: (Bool, AVPlayerViewController) -> Void
     let onPictureHeldChange: (Bool) -> Void
     let previewRestoreCount: Int
+    let log: (String) -> Void
     let danmakuView: DanmakuHostView
     let danmakuSettings: DanmakuSettingsModel
     let danmakuCount: () -> Int32?
@@ -644,6 +654,7 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
     final class Coordinator: NSObject, @preconcurrency AVPlayerViewControllerDelegate {
         var readyObservation: NSKeyValueObservation?
         var pictureHolder: PictureHolder?
+        var seekLogger: SeekLogger?
         let enhancementView = VideoEnhancementView()
         var previewRestoreCount = 0
         /// 设置菜单前为 `nil`
@@ -660,7 +671,27 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
             with coordinator: any AVPlayerViewControllerAnimationCoordinator
         ) {
             logger.notice("transport bar: \(visible)")
+            seekLogger?.log("transport bar \(visible)")
             onTransportBarVisibilityChange(visible)
+        }
+
+        /// 每次快进, 快退或拖动进度条后, 系统在跳转之前调用
+        func playerViewController(
+            _ playerViewController: AVPlayerViewController,
+            timeToSeekAfterUserNavigatedFrom oldTime: CMTime,
+            to targetTime: CMTime
+        ) -> CMTime {
+            seekLogger?.log("seek \(oldTime.logText) -> \(targetTime.logText)")
+            return targetTime
+        }
+
+        /// 系统认为目标位置已经准备好
+        func playerViewController(
+            _ playerViewController: AVPlayerViewController,
+            willResumePlaybackAfterUserNavigatedFrom oldTime: CMTime,
+            to targetTime: CMTime
+        ) {
+            seekLogger?.log("resume \(oldTime.logText) -> \(targetTime.logText)")
         }
     }
 
@@ -689,6 +720,7 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
             overlay.insertSubview(enhancementView, at: 0)
         }
         controller.delegate = context.coordinator
+        context.coordinator.seekLogger = SeekLogger(player: player, write: log)
         context.coordinator.previewRestoreCount = previewRestoreCount
         context.coordinator.onReadyForDisplayChange = onReadyForDisplayChange
         context.coordinator.readyObservation = controller.observe(\.isReadyForDisplay, options: .new) {
@@ -706,6 +738,7 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
     static func dismantleUIViewController(_ container: PlayerContainerController, coordinator: Coordinator) {
         let controller = container.playerController
         coordinator.readyObservation = nil
+        coordinator.seekLogger = nil
         coordinator.enhancementView.setPlayer(nil)
         let onReadyForDisplayChange = coordinator.onReadyForDisplayChange
         let pictureHolder = coordinator.pictureHolder
@@ -727,7 +760,10 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
         if coordinator.previewRestoreCount != previewRestoreCount {
             coordinator.previewRestoreCount = previewRestoreCount
             // 更新界面时不能修改界面的状态
-            DispatchQueue.main.async { [weak coordinator] in coordinator?.pictureHolder?.reconnectPlayer() }
+            DispatchQueue.main.async { [weak coordinator] in
+                coordinator?.seekLogger?.log("reconnect player")
+                coordinator?.pictureHolder?.reconnectPlayer()
+            }
         }
         // 剧集列表可能在播放开始后才加载完成
         let menuState = MenuState(
@@ -798,6 +834,55 @@ private struct SystemPlayerView: UIViewControllerRepresentable {
         items.append(UIAction(title: "一起看", image: UIImage(systemName: "person.2.wave.2")) { _ in showTogether() })
         return items
     }
+}
+
+/// 把快进, 快退和拖动进度条的过程写入 App 的日志文件, 用于调查跳转后仍然播放原来内容的问题.
+///
+/// 每个事件之后的 10 秒内, 每隔 0.5 秒记录一次播放位置.
+@MainActor
+private final class SeekLogger {
+    private let player: AVPlayer
+    private let write: (String) -> Void
+    private var observation: NSKeyValueObservation?
+    private var sampling: Task<Void, Never>?
+
+    init(player: AVPlayer, write: @escaping (String) -> Void) {
+        self.player = player
+        self.write = write
+        observation = player.observe(\.timeControlStatus) { [weak self] _, _ in
+            DispatchQueue.main.async { self?.log("status changed") }
+        }
+    }
+
+    deinit { sampling?.cancel() }
+
+    func log(_ event: String) {
+        writeState(event)
+        sampling?.cancel()
+        sampling = Task { [weak self] in
+            for _ in 0..<20 {
+                try? await Task.sleep(for: .milliseconds(500))
+                guard !Task.isCancelled, let self else { return }
+                writeState("sample")
+            }
+        }
+    }
+
+    /// 跳转完成之前, `currentTime` 已经是目标位置, 而 `timebase` 仍然是正在播放的位置
+    private func writeState(_ event: String) {
+        let item = player.currentItem
+        let playing = item?.timebase.map { CMTimebaseGetTime($0).logText } ?? "-"
+        let loaded = (item?.loadedTimeRanges ?? []).map(\.timeRangeValue)
+            .map { "\($0.start.logText)-\($0.end.logText)" }.joined(separator: ",")
+        write(
+            "[seek] \(event): time=\(player.currentTime().logText) playing=\(playing) rate=\(player.rate) "
+                + "status=\(player.timeControlStatus.rawValue) loaded=[\(loaded)]"
+        )
+    }
+}
+
+private extension CMTime {
+    var logText: String { String(format: "%.1f", seconds) }
 }
 
 private enum VideoSupport {

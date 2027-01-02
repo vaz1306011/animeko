@@ -19,6 +19,8 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import me.him188.ani.utils.logging.info
+import me.him188.ani.utils.logging.logger
 import org.openani.mediamp.MediaStatus
 import org.openani.mediamp.MediampPlayer
 import org.openani.mediamp.avkit.AVKitMediampPlayer
@@ -95,8 +97,15 @@ class TvPlayer(
         }
     }
 
+    /** 写入 App 的日志文件, 可以从 Apple TV 下载. 系统日志不能从设备上读取 */
+    fun log(message: String) = logger.info { message }
+
     fun close() {
         player.close()
         scope.cancel()
+    }
+
+    private companion object {
+        private val logger = logger<TvPlayer>()
     }
 }
